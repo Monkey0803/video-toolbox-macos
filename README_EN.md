@@ -13,7 +13,7 @@ The bundled application includes arm64 builds of FFmpeg and ffprobe. It does not
 
 ## Download and run
 
-1. Download `VideoToolbox-2.4.0-macos-arm64.zip` from the latest GitHub Release.
+1. Download the latest `VideoToolbox-<version>-macos-arm64.zip` from the GitHub Releases page.
 2. Double-click the ZIP file to extract `视频工具箱.app`.
 3. Drag the app to `/Applications` if desired, then open it.
 
@@ -99,6 +99,11 @@ Run the end-to-end smoke test with:
     - Different resolutions are scaled proportionally and padded to the main video's dimensions.
     - Silent intro/outro clips receive a silent audio track so the final output remains synchronized.
 
+15. **Privacy masking**
+    - Draw, move, and resize multiple regions directly on the preview, or enter normalized X/Y/width/height coordinates.
+    - Each region can use pixelation, blur, or a solid-color block.
+    - A mask can cover the whole video or a start/end time interval. The same relative-coordinate rules are applied to every video in the queue and are saved in processing templates.
+
 ## Batch workflow and templates
 
 - Add multiple videos and process them in queue order.
@@ -125,4 +130,4 @@ Bundled FFmpeg and LAME components remain under their respective LGPL licenses. 
 
 ## Verification
 
-`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template persistence, metadata inspection, trim/split/merge, intro/outro stitching with silent clips, transform, canvas backgrounds, compression estimation, subtitle burn-in, cover/contact sheet generation, format conversion, text/image watermark output, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF export, and multi-format frame extraction.
+`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template persistence, metadata inspection, trim/split/merge, intro/outro stitching with silent clips, transform, canvas backgrounds, compression estimation, subtitle burn-in, cover/contact sheet generation, format conversion, text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF export, and multi-format frame extraction.

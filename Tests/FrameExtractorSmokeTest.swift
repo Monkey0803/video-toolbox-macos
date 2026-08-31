@@ -60,6 +60,10 @@ enum SmokeTestError: LocalizedError {
     case missingIntroOutroVideo
     case unexpectedIntroOutroDuration(Double)
     case expectedIntroOutroAudioTrack
+    case missingPrivacyMaskedVideo
+    case privacyMaskNotVisible
+    case privacyMaskTimingDidNotApply
+    case privacyMaskDidNotPreserveAudio
 
     var errorDescription: String? {
         switch self {
@@ -173,6 +177,14 @@ enum SmokeTestError: LocalizedError {
             return "片头片尾视频时长为 \(duration)，预期约为 9 秒。"
         case .expectedIntroOutroAudioTrack:
             return "带片头片尾的视频缺少音频轨道。"
+        case .missingPrivacyMaskedVideo:
+            return "没有生成隐私遮挡视频。"
+        case .privacyMaskNotVisible:
+            return "马赛克、模糊或纯色遮挡没有改变目标画面区域。"
+        case .privacyMaskTimingDidNotApply:
+            return "遮挡区域没有仅在设置的时间段内生效。"
+        case .privacyMaskDidNotPreserveAudio:
+            return "隐私遮挡导出没有保留原始音频轨道。"
         }
     }
 }
@@ -364,6 +376,139 @@ struct FrameExtractorSmokeTest {
             let audioVideoMetadata = try await VideoInspector.metadata(for: videoWithAudioURL)
             guard audioVideoMetadata.hasAudio else {
                 throw SmokeTestError.audioCompositionFailed
+            }
+
+            let timedPrivacyResult = try await VideoExporter.exportPrivacyMaskedVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: PrivacyMaskConfiguration(
+                    regions: [
+                        PrivacyMaskRegion(
+                            x: 0.4,
+                            y: 0.4,
+                            width: 0.2,
+                            height: 0.2,
+                            style: .solid,
+                            solidColorHex: "E010D0",
+                            appliesToEntireVideo: false,
+                            startTime: 1,
+                            endTime: 2
+                        ),
+                        PrivacyMaskRegion(
+                            x: 0.05,
+                            y: 0.05,
+                            width: 0.15,
+                            height: 0.15,
+                            style: .solid,
+                            solidColorHex: "FFFFFF",
+                            appliesToEntireVideo: true,
+                            startTime: 0,
+                            endTime: 3
+                        )
+                    ],
+                    preset: .highQuality
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard fileManager.fileExists(atPath: timedPrivacyResult.outputURL.path) else {
+                throw SmokeTestError.missingPrivacyMaskedVideo
+            }
+            let timedPrivacyMetadata = try await VideoInspector.metadata(for: timedPrivacyResult.outputURL)
+            guard timedPrivacyMetadata.hasAudio else {
+                throw SmokeTestError.privacyMaskDidNotPreserveAudio
+            }
+            let beforePrivacyFrame = try await videoFrame(from: timedPrivacyResult.outputURL, at: 0.5)
+            let duringPrivacyFrame = try await videoFrame(from: timedPrivacyResult.outputURL, at: 1.5)
+            let afterPrivacyFrame = try await videoFrame(from: timedPrivacyResult.outputURL, at: 2.5)
+            guard let beforePrivacyPixel = pixelColor(in: beforePrivacyFrame, x: 320, y: 180),
+                  let duringPrivacyPixel = pixelColor(in: duringPrivacyFrame, x: 320, y: 180),
+                  let afterPrivacyPixel = pixelColor(in: afterPrivacyFrame, x: 320, y: 180),
+                  let multiRegionPixel = pixelColor(in: duringPrivacyFrame, x: 48, y: 36) else {
+                throw SmokeTestError.privacyMaskNotVisible
+            }
+            guard duringPrivacyPixel.red > 160,
+                  duringPrivacyPixel.blue > 150,
+                  duringPrivacyPixel.green < 100,
+                  multiRegionPixel.red > 210,
+                  multiRegionPixel.green > 210,
+                  multiRegionPixel.blue > 210 else {
+                throw SmokeTestError.privacyMaskNotVisible
+            }
+            guard colorDifference(beforePrivacyPixel, duringPrivacyPixel) > 140,
+                  colorDifference(afterPrivacyPixel, duringPrivacyPixel) > 140 else {
+                throw SmokeTestError.privacyMaskTimingDidNotApply
+            }
+
+            let patternVideoURL = rootURL.appendingPathComponent("privacy_pattern.mov")
+            try await createPatternFixtureVideo(at: patternVideoURL)
+            let patternSourceFrame = try await videoFrame(from: patternVideoURL, at: 1)
+            for style in [PrivacyMaskStyle.pixelate, .blur] {
+                let privacyResult = try await VideoExporter.exportPrivacyMaskedVideo(
+                    videoURL: patternVideoURL,
+                    destinationURL: rootURL,
+                    configuration: PrivacyMaskConfiguration(
+                        regions: [
+                            PrivacyMaskRegion(
+                                x: 0.25,
+                                y: 0.25,
+                                width: 0.5,
+                                height: 0.5,
+                                style: style,
+                                solidColorHex: "000000",
+                                appliesToEntireVideo: true,
+                                startTime: 0,
+                                endTime: 3
+                            )
+                        ],
+                        preset: .highQuality
+                    ),
+                    ffmpegURL: bundledFFmpegURL
+                )
+                guard fileManager.fileExists(atPath: privacyResult.outputURL.path) else {
+                    throw SmokeTestError.missingPrivacyMaskedVideo
+                }
+                let privacyFrame = try await videoFrame(from: privacyResult.outputURL, at: 1)
+                let change = meanColorDifference(
+                    between: patternSourceFrame,
+                    and: privacyFrame,
+                    in: CGRect(x: 180, y: 100, width: 280, height: 160)
+                )
+                guard change > 45 else {
+                    throw SmokeTestError.privacyMaskNotVisible
+                }
+            }
+            let smallPatternVideoURL = rootURL.appendingPathComponent("privacy_pattern_small.mov")
+            try await createPatternFixtureVideo(at: smallPatternVideoURL, width: 320, height: 240)
+            let scaledPrivacyResult = try await VideoExporter.exportPrivacyMaskedVideo(
+                videoURL: smallPatternVideoURL,
+                destinationURL: rootURL,
+                configuration: PrivacyMaskConfiguration(
+                    regions: [
+                        PrivacyMaskRegion(
+                            x: 0.5,
+                            y: 0.5,
+                            width: 0.2,
+                            height: 0.2,
+                            style: .solid,
+                            solidColorHex: "F08010",
+                            appliesToEntireVideo: true,
+                            startTime: 0,
+                            endTime: 3
+                        )
+                    ],
+                    preset: .highQuality
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let scaledPrivacyMetadata = try await VideoInspector.metadata(for: scaledPrivacyResult.outputURL)
+            let scaledPrivacyFrame = try await videoFrame(from: scaledPrivacyResult.outputURL, at: 1)
+            guard scaledPrivacyMetadata.pixelSize == CGSize(width: 320, height: 240),
+                  let scaledPrivacyPixel = pixelColor(in: scaledPrivacyFrame, x: 192, y: 144),
+                  scaledPrivacyPixel.red > 190,
+                  scaledPrivacyPixel.green > 80,
+                  scaledPrivacyPixel.green < 180,
+                  scaledPrivacyPixel.blue < 80 else {
+                throw SmokeTestError.privacyMaskNotVisible
             }
             for format in AudioExportFormat.allCases {
                 let exportedAudio = try await VideoExporter.extractAudio(
@@ -912,7 +1057,7 @@ struct FrameExtractorSmokeTest {
                 }
             }
 
-            print("Smoke test passed: settings/template persistence, collision skipping, trim/split/merge, intro/outro with silent clips, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, metadata, format conversion, text/image watermarked video, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF, and multi-format frame extraction")
+            print("Smoke test passed: settings/template persistence, collision skipping, trim/split/merge, intro/outro with silent clips, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, metadata, format conversion, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF, and multi-format frame extraction")
         } catch {
             fputs("Smoke test failed: \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -963,6 +1108,54 @@ struct FrameExtractorSmokeTest {
             }
             let timestamp = CMTime(value: Int64(index), timescale: 1)
             guard adaptor.append(pixelBuffer, withPresentationTime: timestamp) else {
+                throw writer.error ?? SmokeTestError.videoCreationFailed
+            }
+        }
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting {
+                continuation.resume()
+            }
+        }
+        guard writer.status == .completed else {
+            throw writer.error ?? SmokeTestError.videoCreationFailed
+        }
+    }
+
+    private static func createPatternFixtureVideo(at outputURL: URL, width: Int = 640, height: Int = 360) async throws {
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height
+            ]
+        )
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: attributes
+        )
+        guard writer.canAdd(input) else {
+            throw SmokeTestError.cannotCreateWriterInput
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? SmokeTestError.videoCreationFailed
+        }
+        writer.startSession(atSourceTime: .zero)
+        for index in 0 ..< 3 {
+            guard input.isReadyForMoreMediaData,
+                  let pixelBuffer = makeCheckerboardPixelBuffer(width: width, height: height) else {
+                throw SmokeTestError.cannotCreatePixelBuffer
+            }
+            guard adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: Int64(index), timescale: 1)) else {
                 throw writer.error ?? SmokeTestError.videoCreationFailed
             }
         }
@@ -1056,6 +1249,29 @@ struct FrameExtractorSmokeTest {
         return (red: bytes[0], green: bytes[1], blue: bytes[2])
     }
 
+    private static func colorDifference(
+        _ lhs: (red: UInt8, green: UInt8, blue: UInt8),
+        _ rhs: (red: UInt8, green: UInt8, blue: UInt8)
+    ) -> Double {
+        Double(abs(Int(lhs.red) - Int(rhs.red)) + abs(Int(lhs.green) - Int(rhs.green)) + abs(Int(lhs.blue) - Int(rhs.blue)))
+    }
+
+    private static func meanColorDifference(between source: CGImage, and output: CGImage, in rect: CGRect) -> Double {
+        let sampleRect = rect.intersection(CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        guard !sampleRect.isNull else { return 0 }
+        var total = 0.0
+        var samples = 0
+        for y in stride(from: Int(sampleRect.minY) + 4, to: Int(sampleRect.maxY), by: 12) {
+            for x in stride(from: Int(sampleRect.minX) + 4, to: Int(sampleRect.maxX), by: 12) {
+                guard let sourcePixel = pixelColor(in: source, x: x, y: y),
+                      let outputPixel = pixelColor(in: output, x: x, y: y) else { continue }
+                total += colorDifference(sourcePixel, outputPixel)
+                samples += 1
+            }
+        }
+        return samples > 0 ? total / Double(samples) : 0
+    }
+
     private static func containsBrightTextPixel(in image: CGImage) -> Bool {
         let width = image.width
         let height = image.height
@@ -1138,6 +1354,37 @@ struct FrameExtractorSmokeTest {
                 bytes[rowStart + column + 1] = color.1
                 bytes[rowStart + column + 2] = color.0
                 bytes[rowStart + column + 3] = 255
+            }
+        }
+        return buffer
+    }
+
+    private static func makeCheckerboardPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let result = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
+            &buffer
+        )
+        guard result == kCVReturnSuccess, let buffer else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        for row in 0 ..< height {
+            let rowStart = row * bytesPerRow
+            for column in 0 ..< width {
+                let isLight = ((row / 6) + (column / 6)).isMultiple(of: 2)
+                let value: UInt8 = isLight ? 245 : 10
+                let offset = rowStart + column * 4
+                bytes[offset] = value
+                bytes[offset + 1] = value
+                bytes[offset + 2] = value
+                bytes[offset + 3] = 255
             }
         }
         return buffer

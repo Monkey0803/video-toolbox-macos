@@ -426,6 +426,57 @@ struct IntroOutroConfiguration: Sendable {
     let preset: VideoExportPreset
 }
 
+enum PrivacyMaskStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case pixelate = "马赛克"
+    case blur = "模糊"
+    case solid = "纯色块"
+
+    var id: Self { self }
+}
+
+struct PrivacyMaskRegion: Identifiable, Codable, Equatable, Sendable {
+    var id: UUID
+    /// Normalized coordinates in the displayed video frame, each in the range 0...1.
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+    var style: PrivacyMaskStyle
+    var solidColorHex: String
+    var appliesToEntireVideo: Bool
+    var startTime: Double
+    var endTime: Double
+
+    init(
+        id: UUID = UUID(),
+        x: Double = 0.25,
+        y: Double = 0.25,
+        width: Double = 0.30,
+        height: Double = 0.20,
+        style: PrivacyMaskStyle = .blur,
+        solidColorHex: String = "000000",
+        appliesToEntireVideo: Bool = true,
+        startTime: Double = 0,
+        endTime: Double = 1
+    ) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.style = style
+        self.solidColorHex = solidColorHex
+        self.appliesToEntireVideo = appliesToEntireVideo
+        self.startTime = startTime
+        self.endTime = endTime
+    }
+}
+
+struct PrivacyMaskConfiguration: Sendable {
+    let regions: [PrivacyMaskRegion]
+    let preset: VideoExportPreset
+}
+
 struct MediaExportResult: Sendable {
     let outputURL: URL
 }
@@ -461,6 +512,7 @@ enum VideoToolboxError: LocalizedError {
     case invalidThumbnailSettings
     case invalidTimeAudioSettings
     case invalidIntroOutroSettings
+    case invalidPrivacyMaskSettings
     case cannotWriteImage(FrameImageFormat, URL)
     case exportFailed(String)
 
@@ -526,6 +578,8 @@ enum VideoToolboxError: LocalizedError {
             return "请检查变速、定格时间、音量和淡入淡出时长设置。"
         case .invalidIntroOutroSettings:
             return "请至少选择片头或片尾视频，并确认所选文件都包含可播放的视频轨道。"
+        case .invalidPrivacyMaskSettings:
+            return "请检查遮挡区域的位置、尺寸、颜色和生效时间。"
         case .cannotWriteImage(let format, let url):
             return "无法写入 \(format.rawValue) 图片：\(url.lastPathComponent)"
         case .exportFailed(let message):
@@ -996,6 +1050,77 @@ enum VideoExporter {
         return MediaExportResult(outputURL: outputURL)
     }
 
+    static func exportPrivacyMaskedVideo(
+        videoURL: URL,
+        destinationURL: URL,
+        configuration: PrivacyMaskConfiguration,
+        ffmpegURL: URL? = nil,
+        collisionStrategy: OutputCollisionStrategy = .automaticNumbering
+    ) async throws -> MediaExportResult {
+        let metadata = try await VideoInspector.metadata(for: videoURL)
+        guard !configuration.regions.isEmpty else {
+            throw VideoToolboxError.invalidPrivacyMaskSettings
+        }
+        let sourceWidth = evenPixel(Int(metadata.pixelSize.width.rounded()))
+        let sourceHeight = evenPixel(Int(metadata.pixelSize.height.rounded()))
+        guard sourceWidth > 0, sourceHeight > 0, metadata.duration.isFinite, metadata.duration > 0 else {
+            throw VideoToolboxError.invalidPrivacyMaskSettings
+        }
+
+        var filterParts: [String] = []
+        var currentLabel = "0:v"
+        for (index, region) in configuration.regions.enumerated() {
+            let coordinates = try privacyMaskCoordinates(
+                for: region,
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                duration: metadata.duration
+            )
+            let outputLabel = "privacy\(index)"
+            let enable = privacyMaskEnableExpression(for: region)
+            switch region.style {
+            case .solid:
+                filterParts.append("[\(currentLabel)]drawbox=x=\(coordinates.x):y=\(coordinates.y):w=\(coordinates.width):h=\(coordinates.height):color=0x\(region.solidColorHex)@1:t=fill\(enable)[\(outputLabel)]")
+            case .pixelate:
+                let reducedWidth = max(2, evenPixel(max(2, coordinates.width / 16)))
+                let reducedHeight = max(2, evenPixel(max(2, coordinates.height / 16)))
+                filterParts.append("[\(currentLabel)]split=2[privacymain\(index)][privacycrop\(index)]")
+                filterParts.append("[privacycrop\(index)]crop=\(coordinates.width):\(coordinates.height):\(coordinates.x):\(coordinates.y),scale=\(reducedWidth):\(reducedHeight):flags=neighbor,scale=\(coordinates.width):\(coordinates.height):flags=neighbor[pixeleffect\(index)]")
+                filterParts.append("[privacymain\(index)][pixeleffect\(index)]overlay=\(coordinates.x):\(coordinates.y)\(enable)[\(outputLabel)]")
+            case .blur:
+                filterParts.append("[\(currentLabel)]split=2[privacymain\(index)][privacycrop\(index)]")
+                filterParts.append("[privacycrop\(index)]crop=\(coordinates.width):\(coordinates.height):\(coordinates.x):\(coordinates.y),gblur=sigma=20:steps=2[blureffect\(index)]")
+                filterParts.append("[privacymain\(index)][blureffect\(index)]overlay=\(coordinates.x):\(coordinates.y)\(enable)[\(outputLabel)]")
+            }
+            currentLabel = outputLabel
+        }
+
+        let outputURL = try OutputFileLocator.availableFileURL(
+            baseName: videoURL.deletingPathExtension().lastPathComponent + "_privacy_masked",
+            pathExtension: "mp4",
+            in: destinationURL,
+            collisionStrategy: collisionStrategy
+        )
+        var arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+            "-i", videoURL.path,
+            "-filter_complex", filterParts.joined(separator: ";"),
+            "-map", "[\(currentLabel)]",
+            "-map", "0:a?"
+        ]
+        arguments.append(contentsOf: reencodingArguments(for: configuration.preset))
+        arguments.append(contentsOf: ["-movflags", "+faststart", outputURL.path])
+        try runBundledFFmpeg(
+            arguments: arguments,
+            ffmpegURL: ffmpegURL,
+            failureDescription: "内置 FFmpeg 未能完成隐私遮挡。"
+        )
+        guard FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw VideoToolboxError.ffmpegProcessingFailed("内置 FFmpeg 未生成隐私遮挡视频。")
+        }
+        return MediaExportResult(outputURL: outputURL)
+    }
+
     static func exportTransformedVideo(
         videoURL: URL,
         destinationURL: URL,
@@ -1459,6 +1584,44 @@ enum VideoExporter {
             filters.append("atempo=\(ffmpegTime(remaining))")
         }
         return filters.isEmpty ? "" : filters.joined(separator: ",") + ","
+    }
+
+    private static func privacyMaskCoordinates(
+        for region: PrivacyMaskRegion,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        duration: Double
+    ) throws -> (x: Int, y: Int, width: Int, height: Int) {
+        guard region.x.isFinite, region.y.isFinite, region.width.isFinite, region.height.isFinite,
+              region.x >= 0, region.y >= 0, region.width > 0, region.height > 0,
+              region.x + region.width <= 1.000_001,
+              region.y + region.height <= 1.000_001,
+              region.solidColorHex.range(of: "^[0-9A-Fa-f]{6}$", options: .regularExpression) != nil else {
+            throw VideoToolboxError.invalidPrivacyMaskSettings
+        }
+        if !region.appliesToEntireVideo {
+            guard region.startTime.isFinite, region.endTime.isFinite,
+                  region.startTime >= 0, region.endTime > region.startTime,
+                  region.endTime <= duration + 0.001 else {
+                throw VideoToolboxError.invalidPrivacyMaskSettings
+            }
+        }
+        let x = evenPixel(Int((region.x * Double(sourceWidth)).rounded(.down)))
+        let y = evenPixel(Int((region.y * Double(sourceHeight)).rounded(.down)))
+        let width = evenPixel(Int((region.width * Double(sourceWidth)).rounded(.down)))
+        let height = evenPixel(Int((region.height * Double(sourceHeight)).rounded(.down)))
+        guard width >= 2, height >= 2, x >= 0, y >= 0,
+              x + width <= sourceWidth, y + height <= sourceHeight else {
+            throw VideoToolboxError.invalidPrivacyMaskSettings
+        }
+        return (x, y, width, height)
+    }
+
+    private static func privacyMaskEnableExpression(for region: PrivacyMaskRegion) -> String {
+        guard !region.appliesToEntireVideo else { return "" }
+        // Keep the end of a user-entered interval exclusive so adjacent ranges do not
+        // overlap and a mask ending at 2 seconds is already absent after 2 seconds.
+        return ":enable='gte(t,\(ffmpegTime(region.startTime)))*lt(t,\(ffmpegTime(region.endTime)))'"
     }
 
     private static func transformFilter(

@@ -68,6 +68,15 @@ private final class VideoPreviewState: ObservableObject {
         currentTime = time
     }
 
+    func togglePlayback() {
+        guard let player else { return }
+        if player.timeControlStatus == .playing {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
     func unload() {
         tearDownCurrentPlayer()
     }
@@ -188,6 +197,202 @@ private struct VideoTrimTimeline: View {
     }
 }
 
+private struct PrivacyMaskEditor: View {
+    @Binding var regions: [PrivacyMaskRegion]
+    @Binding var selectedRegionID: UUID?
+    let onCreate: (CGPoint, CGPoint) -> Void
+
+    @State private var creationStart: CGPoint?
+    @State private var creationCurrent: CGPoint?
+    @State private var moveOrigins: [UUID: PrivacyMaskRegion] = [:]
+    @State private var resizeOrigins: [UUID: PrivacyMaskRegion] = [:]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let canvasSize = CGSize(width: max(1, proxy.size.width), height: max(1, proxy.size.height))
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(creationGesture(in: canvasSize))
+
+                ForEach(regions.indices, id: \.self) { index in
+                    let region = $regions[index]
+                    let value = region.wrappedValue
+                    let frame = frame(for: value, in: canvasSize)
+                    let isSelected = value.id == selectedRegionID
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(maskColor(for: value.style).opacity(0.15))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .stroke(maskColor(for: value.style), lineWidth: isSelected ? 3 : 1.5)
+                        )
+                        .overlay(alignment: .topLeading) {
+                            Text(value.style.rawValue)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .background(maskColor(for: value.style), in: Capsule())
+                                .padding(5)
+                        }
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            selectedRegionID = value.id
+                        }
+                        .gesture(moveGesture(for: region, in: canvasSize))
+
+                    if isSelected {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 14, height: 14)
+                            .overlay(Circle().stroke(maskColor(for: value.style), lineWidth: 3))
+                            .position(x: frame.maxX, y: frame.maxY)
+                            .gesture(resizeGesture(for: region, in: canvasSize))
+                            .accessibilityLabel("调整遮挡区域大小")
+                    }
+                }
+
+                if let creationStart, let creationCurrent {
+                    let preview = normalizedFrame(from: creationStart, to: creationCurrent, in: canvasSize)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .frame(width: preview.width, height: preview.height)
+                        .position(x: preview.midX, y: preview.midY)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipped()
+        }
+        .accessibilityLabel("隐私遮挡预览画布")
+    }
+
+    private func creationGesture(in canvasSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { value in
+                if creationStart == nil { creationStart = value.startLocation }
+                creationCurrent = value.location
+            }
+            .onEnded { value in
+                guard let creationStart else { return }
+                let start = normalized(value: creationStart, in: canvasSize)
+                let end = normalized(value: value.location, in: canvasSize)
+                onCreate(start, end)
+                self.creationStart = nil
+                creationCurrent = nil
+            }
+    }
+
+    private func moveGesture(for region: Binding<PrivacyMaskRegion>, in canvasSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                let id = region.wrappedValue.id
+                if moveOrigins[id] == nil { moveOrigins[id] = region.wrappedValue }
+                guard let origin = moveOrigins[id] else { return }
+                let width = origin.width
+                let height = origin.height
+                region.wrappedValue.x = min(1 - width, max(0, origin.x + Double(value.translation.width / canvasSize.width)))
+                region.wrappedValue.y = min(1 - height, max(0, origin.y + Double(value.translation.height / canvasSize.height)))
+                selectedRegionID = id
+            }
+            .onEnded { _ in
+                moveOrigins[region.wrappedValue.id] = nil
+            }
+    }
+
+    private func resizeGesture(for region: Binding<PrivacyMaskRegion>, in canvasSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                let id = region.wrappedValue.id
+                if resizeOrigins[id] == nil { resizeOrigins[id] = region.wrappedValue }
+                guard let origin = resizeOrigins[id] else { return }
+                region.wrappedValue.width = min(1 - origin.x, max(0.02, origin.width + Double(value.translation.width / canvasSize.width)))
+                region.wrappedValue.height = min(1 - origin.y, max(0.02, origin.height + Double(value.translation.height / canvasSize.height)))
+            }
+            .onEnded { _ in
+                resizeOrigins[region.wrappedValue.id] = nil
+            }
+    }
+
+    private func frame(for region: PrivacyMaskRegion, in canvasSize: CGSize) -> CGRect {
+        CGRect(
+            x: CGFloat(region.x) * canvasSize.width,
+            y: CGFloat(region.y) * canvasSize.height,
+            width: CGFloat(region.width) * canvasSize.width,
+            height: CGFloat(region.height) * canvasSize.height
+        )
+    }
+
+    private func normalizedFrame(from start: CGPoint, to end: CGPoint, in canvasSize: CGSize) -> CGRect {
+        let minimumX = min(start.x, end.x)
+        let minimumY = min(start.y, end.y)
+        return CGRect(x: minimumX, y: minimumY, width: abs(end.x - start.x), height: abs(end.y - start.y))
+            .intersection(CGRect(origin: .zero, size: canvasSize))
+    }
+
+    private func normalized(value: CGPoint, in canvasSize: CGSize) -> CGPoint {
+        CGPoint(
+            x: min(1, max(0, value.x / canvasSize.width)),
+            y: min(1, max(0, value.y / canvasSize.height))
+        )
+    }
+
+    private func maskColor(for style: PrivacyMaskStyle) -> Color {
+        switch style {
+        case .pixelate: return .orange
+        case .blur: return .purple
+        case .solid: return .red
+        }
+    }
+}
+
+private struct PrivacyMaskTimeline: View {
+    let regions: [PrivacyMaskRegion]
+    let selectedRegionID: UUID?
+    let duration: Double
+    let currentTime: Double
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(0.10))
+                ForEach(Array(regions.enumerated()), id: \.element.id) { index, region in
+                    let start = region.appliesToEntireVideo ? 0 : region.startTime
+                    let end = region.appliesToEntireVideo ? duration : region.endTime
+                    let x = position(for: start, in: width)
+                    let endX = position(for: end, in: width)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(timelineColor(for: region.style).opacity(region.id == selectedRegionID ? 0.85 : 0.42))
+                        .frame(width: max(2, endX - x), height: 7)
+                        .offset(x: x, y: CGFloat(index % 3 - 1) * 9)
+                }
+                Rectangle()
+                    .fill(Color.white.opacity(0.95))
+                    .frame(width: 2, height: 38)
+                    .offset(x: min(width - 2, max(0, position(for: currentTime, in: width))))
+            }
+        }
+        .frame(height: 38)
+        .accessibilityLabel("遮挡区域生效时间轴")
+    }
+
+    private func position(for time: Double, in width: CGFloat) -> CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(1, max(0, time / duration))) * width
+    }
+
+    private func timelineColor(for style: PrivacyMaskStyle) -> Color {
+        switch style {
+        case .pixelate: return .orange
+        case .blur: return .purple
+        case .solid: return .red
+        }
+    }
+}
+
 private struct WindowAccessor: NSViewRepresentable {
     let onWindowAvailable: (NSWindow) -> Void
 
@@ -250,6 +455,7 @@ enum ToolboxTool: String, CaseIterable, Identifiable {
     case audio = "提取音频"
     case timeAudio = "变速与音频"
     case introOutro = "片头片尾"
+    case privacyMask = "隐私遮挡"
 
     var id: Self { self }
 }
@@ -361,6 +567,8 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published var audioFadeOutDuration = 0.0
     @Published var introVideoURL: URL?
     @Published var outroVideoURL: URL?
+    @Published var privacyRegions: [PrivacyMaskRegion] = [PrivacyMaskRegion()]
+    @Published var selectedPrivacyMaskID: UUID?
     @Published private(set) var metadata: VideoMetadata?
     @Published private(set) var isInspecting = false
     @Published private(set) var isProcessing = false
@@ -375,6 +583,7 @@ final class VideoToolboxViewModel: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
+        selectedPrivacyMaskID = privacyRegions.first?.id
         applyDefaultTaskOptions()
         restoreDestinationFromSettings()
     }
@@ -452,6 +661,7 @@ final class VideoToolboxViewModel: ObservableObject {
         case .audio: prefix = "批量导出 \(audioFormat.rawValue)"
         case .timeAudio: prefix = "批量处理变速与音频"
         case .introOutro: prefix = "批量添加片头片尾"
+        case .privacyMask: prefix = "批量应用隐私遮挡"
         }
         return "\(prefix)（\(queue.count)）"
     }
@@ -612,6 +822,13 @@ final class VideoToolboxViewModel: ObservableObject {
            let value = VideoPlaybackSpeed(rawValue: rawSpeed) {
             timeAudioSpeed = value
         }
+        if let rawValue = values["privacyRegions"],
+           let data = rawValue.data(using: .utf8),
+           let regions = try? JSONDecoder().decode([PrivacyMaskRegion].self, from: data),
+           !regions.isEmpty {
+            privacyRegions = regions
+            selectedPrivacyMaskID = regions.first?.id
+        }
 
         interval = templateDouble(values["interval"], or: interval)
         customLongEdge = templateInt(values["customLongEdge"], or: customLongEdge)
@@ -745,8 +962,17 @@ final class VideoToolboxViewModel: ObservableObject {
             "audioFadeInDuration": String(audioFadeInDuration),
             "audioFadeOutDuration": String(audioFadeOutDuration),
             "introVideoPath": introVideoURL?.path ?? "",
-            "outroVideoPath": outroVideoURL?.path ?? ""
+            "outroVideoPath": outroVideoURL?.path ?? "",
+            "privacyRegions": privacyRegionsTemplateValue
         ]
+    }
+
+    private var privacyRegionsTemplateValue: String {
+        guard let data = try? JSONEncoder().encode(privacyRegions),
+              let rawValue = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return rawValue
     }
 
     private func templateDouble(_ rawValue: String?, or fallback: Double) -> Double {
@@ -961,6 +1187,73 @@ final class VideoToolboxViewModel: ObservableObject {
         }
     }
 
+    func addPrivacyMask() {
+        let duration = max(1, metadata?.duration ?? 1)
+        let region = PrivacyMaskRegion(endTime: duration)
+        privacyRegions.append(region)
+        selectedPrivacyMaskID = region.id
+    }
+
+    func removeSelectedPrivacyMask() {
+        guard privacyRegions.count > 1,
+              let selectedID = selectedPrivacyMaskID,
+              let index = privacyRegions.firstIndex(where: { $0.id == selectedID }) else { return }
+        privacyRegions.remove(at: index)
+        selectedPrivacyMaskID = privacyRegions.first?.id
+    }
+
+    func appendPrivacyMask(from start: CGPoint, to end: CGPoint) {
+        let x = min(max(0, min(start.x, end.x)), 1)
+        let y = min(max(0, min(start.y, end.y)), 1)
+        let width = min(1 - x, abs(end.x - start.x))
+        let height = min(1 - y, abs(end.y - start.y))
+        guard width >= 0.02, height >= 0.02 else { return }
+        let region = PrivacyMaskRegion(
+            x: x,
+            y: y,
+            width: width,
+            height: height,
+            endTime: max(1, metadata?.duration ?? 1)
+        )
+        privacyRegions.append(region)
+        selectedPrivacyMaskID = region.id
+    }
+
+    func privacyMaskColorBinding(for id: UUID) -> Binding<Color> {
+        Binding(
+            get: { [weak self] in
+                guard let self,
+                      let region = self.privacyRegions.first(where: { $0.id == id }) else { return .black }
+                return self.color(fromPrivacyHex: region.solidColorHex) ?? .black
+            },
+            set: { [weak self] color in
+                guard let self,
+                      let index = self.privacyRegions.firstIndex(where: { $0.id == id }) else { return }
+                self.privacyRegions[index].solidColorHex = self.privacyHex(from: color)
+            }
+        )
+    }
+
+    private func privacyHex(from color: Color) -> String {
+        let nsColor = NSColor(color).usingColorSpace(.sRGB) ?? .black
+        return String(
+            format: "%02X%02X%02X",
+            Int((nsColor.redComponent * 255).rounded()),
+            Int((nsColor.greenComponent * 255).rounded()),
+            Int((nsColor.blueComponent * 255).rounded())
+        )
+    }
+
+    private func color(fromPrivacyHex hex: String) -> Color? {
+        let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.count == 6, let value = UInt64(normalized, radix: 16) else { return nil }
+        return Color(
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+
     func chooseOutroVideo() {
         chooseAttachedVideo(title: "选择片尾视频", message: "片尾会自动适配为每个队列视频的画面尺寸。") { [weak self] url in
             self?.outroVideoURL = url
@@ -1030,6 +1323,8 @@ final class VideoToolboxViewModel: ObservableObject {
             exportTimeAdjustedVideos(videos: videos, destinationURL: destinationURL)
         case .introOutro:
             exportVideosWithIntroOutro(videos: videos, destinationURL: destinationURL)
+        case .privacyMask:
+            exportPrivacyMaskedVideos(videos: videos, destinationURL: destinationURL)
         }
     }
 
@@ -1725,6 +2020,43 @@ final class VideoToolboxViewModel: ObservableObject {
         }
     }
 
+    private func exportPrivacyMaskedVideos(videos: [URL], destinationURL: URL) {
+        guard !privacyRegions.isEmpty else {
+            showError("请至少添加一个遮挡区域。")
+            return
+        }
+        let configuration = PrivacyMaskConfiguration(regions: privacyRegions, preset: exportPreset)
+        let collisionStrategy = settings.outputCollisionStrategy
+        beginProcessing(message: "准备批量应用隐私遮挡…", videoCount: videos.count)
+        let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
+            self?.currentVideoIndex = index
+            self?.totalVideos = total
+            self?.statusMessage = "正在应用隐私遮挡 \(index) / \(total)：\(name)"
+        }
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) {
+                var results: [URL] = []
+                var failures: [String] = []
+                for (offset, videoURL) in videos.enumerated() {
+                    await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
+                    do {
+                        let result = try await VideoExporter.exportPrivacyMaskedVideo(
+                            videoURL: videoURL,
+                            destinationURL: destinationURL,
+                            configuration: configuration,
+                            collisionStrategy: collisionStrategy
+                        )
+                        results.append(result.outputURL)
+                    } catch {
+                        failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
+                    }
+                }
+                return BatchOutcome(resultURLs: results, failures: failures)
+            }.value
+            self?.finishBatch(outcome, successLabel: "隐私遮挡导出")
+        }
+    }
+
     private func exportGIFs(videos: [URL], destinationURL: URL) {
         guard exportEntireVideo || trimEnd > trimStart, trimStart >= 0 else {
             showError("GIF 结束时间必须大于开始时间。")
@@ -2206,6 +2538,205 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private var privacyMaskPreview: some View {
+        if let player = preview.player, let metadata = model.metadata, metadata.duration > 0 {
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack {
+                    VideoPlayer(player: player)
+                        .allowsHitTesting(false)
+                    PrivacyMaskEditor(
+                        regions: $model.privacyRegions,
+                        selectedRegionID: $model.selectedPrivacyMaskID,
+                        onCreate: model.appendPrivacyMask(from:to:)
+                    )
+                }
+                .aspectRatio(metadata.pixelSize.width / metadata.pixelSize.height, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .frame(maxHeight: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                HStack {
+                    Button("播放 / 暂停", action: preview.togglePlayback)
+                        .focusable(false)
+                    Text("拖拽预览可新增遮挡区域；拖动区域可移动，右下角圆点可调整大小。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("播放位置：\(formattedDuration(preview.currentTime))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                PrivacyMaskTimeline(
+                    regions: model.privacyRegions,
+                    selectedRegionID: model.selectedPrivacyMaskID,
+                    duration: metadata.duration,
+                    currentTime: preview.currentTime
+                )
+            }
+        } else if model.selectedVideo != nil {
+            Text("正在准备视频预览与遮挡画布…")
+                .foregroundStyle(.secondary)
+        } else {
+            Text("添加并选择一个视频后，可在预览中拖拽创建遮挡区域。")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func privacyMaskCoordinateBinding(
+        for id: UUID,
+        keyPath: WritableKeyPath<PrivacyMaskRegion, Double>
+    ) -> Binding<Double> {
+        Binding(
+            get: {
+                guard let region = model.privacyRegions.first(where: { $0.id == id }) else { return 0 }
+                return region[keyPath: keyPath]
+            },
+            set: { rawValue in
+                guard rawValue.isFinite,
+                      let index = model.privacyRegions.firstIndex(where: { $0.id == id }) else { return }
+                var region = model.privacyRegions[index]
+                region[keyPath: keyPath] = rawValue
+                region.width = min(max(0.02, region.width), 1)
+                region.height = min(max(0.02, region.height), 1)
+                region.x = min(max(0, region.x), 1 - region.width)
+                region.y = min(max(0, region.y), 1 - region.height)
+                model.privacyRegions[index] = region
+            }
+        )
+    }
+
+    private func privacyMaskTimeBinding(
+        for id: UUID,
+        keyPath: WritableKeyPath<PrivacyMaskRegion, Double>
+    ) -> Binding<Double> {
+        Binding(
+            get: {
+                guard let region = model.privacyRegions.first(where: { $0.id == id }) else { return 0 }
+                return region[keyPath: keyPath]
+            },
+            set: { rawValue in
+                guard rawValue.isFinite,
+                      let index = model.privacyRegions.firstIndex(where: { $0.id == id }) else { return }
+                let duration = max(0.01, model.metadata?.duration ?? 1)
+                var region = model.privacyRegions[index]
+                region[keyPath: keyPath] = min(duration, max(0, rawValue))
+                region.startTime = min(max(0, region.startTime), max(0, duration - 0.01))
+                region.endTime = min(duration, max(region.startTime + 0.01, region.endTime))
+                model.privacyRegions[index] = region
+            }
+        )
+    }
+
+    private func privacyMaskFullDurationBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: {
+                model.privacyRegions.first(where: { $0.id == id })?.appliesToEntireVideo ?? true
+            },
+            set: { appliesToEntireVideo in
+                guard let index = model.privacyRegions.firstIndex(where: { $0.id == id }) else { return }
+                model.privacyRegions[index].appliesToEntireVideo = appliesToEntireVideo
+                if !appliesToEntireVideo {
+                    model.privacyRegions[index].startTime = 0
+                    model.privacyRegions[index].endTime = max(0.01, model.metadata?.duration ?? 1)
+                }
+            }
+        )
+    }
+
+    private func privacyMaskRegionSettings(_ region: PrivacyMaskRegion, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button("区域 \(index + 1)") {
+                    model.selectedPrivacyMaskID = region.id
+                }
+                .buttonStyle(.bordered)
+                .tint(model.selectedPrivacyMaskID == region.id ? .accentColor : .gray)
+                .focusable(false)
+
+                Picker("遮挡方式", selection: Binding(
+                    get: { model.privacyRegions.first(where: { $0.id == region.id })?.style ?? region.style },
+                    set: { style in
+                        guard let targetIndex = model.privacyRegions.firstIndex(where: { $0.id == region.id }) else { return }
+                        model.privacyRegions[targetIndex].style = style
+                    }
+                )) {
+                    ForEach(PrivacyMaskStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 130)
+                .focusable(false)
+
+                Spacer()
+
+                if model.privacyRegions.count > 1 {
+                    Button("删除") {
+                        model.selectedPrivacyMaskID = region.id
+                        model.removeSelectedPrivacyMask()
+                    }
+                    .focusable(false)
+                }
+            }
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("X")
+                    TextField("0–1", value: privacyMaskCoordinateBinding(for: region.id, keyPath: \.x), format: .number.precision(.fractionLength(0 ... 4)))
+                        .frame(width: 95)
+                    Text("Y")
+                    TextField("0–1", value: privacyMaskCoordinateBinding(for: region.id, keyPath: \.y), format: .number.precision(.fractionLength(0 ... 4)))
+                        .frame(width: 95)
+                }
+                GridRow {
+                    Text("宽")
+                    TextField("0–1", value: privacyMaskCoordinateBinding(for: region.id, keyPath: \.width), format: .number.precision(.fractionLength(0 ... 4)))
+                        .frame(width: 95)
+                    Text("高")
+                    TextField("0–1", value: privacyMaskCoordinateBinding(for: region.id, keyPath: \.height), format: .number.precision(.fractionLength(0 ... 4)))
+                        .frame(width: 95)
+                }
+                if region.style == .solid {
+                    GridRow {
+                        Text("色块颜色")
+                        ColorPicker("色块颜色", selection: model.privacyMaskColorBinding(for: region.id), supportsOpacity: false)
+                            .labelsHidden()
+                            .focusable(false)
+                    }
+                }
+                GridRow {
+                    Text("生效时段")
+                    Toggle("全时段", isOn: privacyMaskFullDurationBinding(for: region.id))
+                        .focusable(false)
+                }
+                if !region.appliesToEntireVideo {
+                    GridRow {
+                        Text("开始 / 结束")
+                        HStack(spacing: 6) {
+                            TextField("开始秒数", value: privacyMaskTimeBinding(for: region.id, keyPath: \.startTime), format: .number.precision(.fractionLength(0 ... 3)))
+                                .frame(width: 95)
+                            Text("至")
+                            TextField("结束秒数", value: privacyMaskTimeBinding(for: region.id, keyPath: \.endTime), format: .number.precision(.fractionLength(0 ... 3)))
+                                .frame(width: 95)
+                            Text("秒")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(model.selectedPrivacyMaskID == region.id ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(model.selectedPrivacyMaskID == region.id ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
     private var toolPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("工具")
@@ -2243,7 +2774,7 @@ struct ContentView: View {
         case .frames, .videoExport, .conversion:
             return 180
         case .splitMerge, .transform, .canvas, .compression, .subtitles, .thumbnails,
-             .watermark, .gif, .audio, .timeAudio, .introOutro:
+             .watermark, .gif, .audio, .timeAudio, .introOutro, .privacyMask:
             return 0
         }
     }
@@ -3099,6 +3630,42 @@ struct ContentView: View {
                 }
                 Text("片头和片尾会分别添加到队列中每个视频的前后。不同分辨率会自动等比缩放、留边适配；没有音频的片段会自动补静音。")
                     .foregroundStyle(.secondary)
+            }
+        case .privacyMask:
+            VStack(alignment: .leading, spacing: 14) {
+                privacyMaskPreview
+
+                HStack {
+                    Button("新增区域") {
+                        model.addPrivacyMask()
+                    }
+                    .focusable(false)
+
+                    Button("删除所选区域") {
+                        model.removeSelectedPrivacyMask()
+                    }
+                    .focusable(false)
+                    .disabled(model.privacyRegions.count <= 1 || model.selectedPrivacyMaskID == nil)
+
+                    Spacer()
+
+                    Picker("导出质量", selection: $model.exportPreset) {
+                        ForEach(VideoExportPreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 180)
+                    .focusable(false)
+                }
+
+                Text("拖拽预览可直接创建、移动和调整多个区域。坐标以画面比例（0–1）保存；同一组规则会复制到队列中的所有视频，并按每个视频的实际分辨率适配。处理模板也会保存这些规则。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                ForEach(Array(model.privacyRegions.enumerated()), id: \.element.id) { index, region in
+                    privacyMaskRegionSettings(region, index: index)
+                }
             }
         }
     }
