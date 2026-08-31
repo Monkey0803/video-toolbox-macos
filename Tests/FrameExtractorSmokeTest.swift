@@ -1,0 +1,1145 @@
+import AVFoundation
+import CoreVideo
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+enum SmokeTestError: LocalizedError {
+    case cannotCreateWriterInput
+    case cannotCreatePixelBuffer
+    case writerNotReady
+    case videoCreationFailed
+    case unexpectedFrameCount(Int)
+    case unexpectedOutputDirectory(String)
+    case unexpectedCollisionDirectory(String)
+    case unexpectedMetadata
+    case missingExportedVideo
+    case missingConvertedVideo
+    case unexpectedConvertedVideoExtension(String)
+    case missingTextWatermarkedVideo
+    case textWatermarkNotVisible
+    case missingImageWatermarkedVideo
+    case unexpectedWatermarkedMetadata
+    case watermarkImageNotVisible
+    case cannotCreateWatermarkImage
+    case cannotReadWatermarkedFrame
+    case unexpectedExportedDuration(Double)
+    case speechSynthesisFailed
+    case audioCompositionFailed
+    case missingExportedAudio(String)
+    case unexpectedExportedAudioExtension(String)
+    case missingExportedGIF
+    case invalidGIF
+    case unexpectedGIFFrameCount(Int)
+    case unexpectedGIFImageSize(width: Int, height: Int)
+    case invalidPNG
+    case unexpectedImageSize(width: Int, height: Int)
+    case existingOutputWasNotSkipped
+    case settingsDidNotPersist
+    case missingSplitVideos
+    case unexpectedSplitVideoCount(Int)
+    case missingMergedVideo
+    case unexpectedMergedDuration(Double)
+    case missingAdjustedVideo
+    case unexpectedAdjustedSize(width: Int, height: Int)
+    case missingCanvasVideo
+    case unexpectedCanvasSize(width: Int, height: Int)
+    case canvasBackgroundNotVisible
+    case missingCompressedVideo
+    case invalidCompressedSizeEstimate
+    case missingSubtitledVideo
+    case subtitleNotVisible
+    case missingCoverImage
+    case missingContactSheet
+    case unexpectedContactSheetSize(width: Int, height: Int)
+    case missingTimeAudioVideo
+    case unexpectedTimeAudioDuration(Double)
+    case expectedTimeAudioAudioTrack
+    case reverseDidNotChangeFrame
+    case freezeFrameNotHeld
+    case missingIntroOutroVideo
+    case unexpectedIntroOutroDuration(Double)
+    case expectedIntroOutroAudioTrack
+
+    var errorDescription: String? {
+        switch self {
+        case .cannotCreateWriterInput:
+            return "无法创建视频写入器输入。"
+        case .cannotCreatePixelBuffer:
+            return "无法创建测试视频像素缓冲区。"
+        case .writerNotReady:
+            return "测试视频写入器未准备好。"
+        case .videoCreationFailed:
+            return "无法生成测试视频。"
+        case .unexpectedFrameCount(let count):
+            return "预期导出 3 张图片，实际为 \(count) 张。"
+        case .unexpectedOutputDirectory(let name):
+            return "导出目录为 \(name)，预期与视频同名的 fixture。"
+        case .unexpectedCollisionDirectory(let name):
+            return "同名目录冲突后导出目录为 \(name)，预期为 fixture 2。"
+        case .unexpectedMetadata:
+            return "测试视频的信息读取结果不符合预期。"
+        case .missingExportedVideo:
+            return "没有生成视频导出文件。"
+        case .missingConvertedVideo:
+            return "没有生成格式转换后的视频文件。"
+        case .unexpectedConvertedVideoExtension(let pathExtension):
+            return "格式转换后的视频扩展名为 \(pathExtension)，预期为 mp4。"
+        case .missingTextWatermarkedVideo:
+            return "没有生成文字水印视频。"
+        case .textWatermarkNotVisible:
+            return "文字水印没有出现在导出视频画面中。"
+        case .missingImageWatermarkedVideo:
+            return "没有生成图片水印视频。"
+        case .unexpectedWatermarkedMetadata:
+            return "水印视频的时长或分辨率不符合预期。"
+        case .watermarkImageNotVisible:
+            return "图片水印没有出现在导出视频中心位置。"
+        case .cannotCreateWatermarkImage:
+            return "无法生成测试水印图片。"
+        case .cannotReadWatermarkedFrame:
+            return "无法读取水印视频画面。"
+        case .unexpectedExportedDuration(let duration):
+            return "裁剪视频时长为 \(duration)，预期约为 2 秒。"
+        case .speechSynthesisFailed:
+            return "无法生成测试音频。"
+        case .audioCompositionFailed:
+            return "无法生成带音频的测试视频。"
+        case .missingExportedAudio(let format):
+            return "没有生成可读取的 \(format) 音频文件。"
+        case .unexpectedExportedAudioExtension(let pathExtension):
+            return "导出音频的扩展名为 \(pathExtension)，与所选格式不一致。"
+        case .missingExportedGIF:
+            return "没有生成 GIF 文件。"
+        case .invalidGIF:
+            return "无法读取导出的 GIF。"
+        case .unexpectedGIFFrameCount(let count):
+            return "GIF 帧数为 \(count)，预期 5 帧。"
+        case .unexpectedGIFImageSize(let width, let height):
+            return "GIF 尺寸为 \(width) × \(height)，预期 320 × 180。"
+        case .invalidPNG:
+            return "无法读取导出的 PNG。"
+        case .unexpectedImageSize(let width, let height):
+            return "PNG 尺寸为 \(width) × \(height)，预期 640 × 360。"
+        case .existingOutputWasNotSkipped:
+            return "已存在的输出目录没有按“跳过同名文件”策略跳过。"
+        case .settingsDidNotPersist:
+            return "设置项没有正确保存并恢复。"
+        case .missingSplitVideos:
+            return "没有生成分割后的视频。"
+        case .unexpectedSplitVideoCount(let count):
+            return "分割视频数量为 \(count)，预期为 3。"
+        case .missingMergedVideo:
+            return "没有生成合并后的视频。"
+        case .unexpectedMergedDuration(let duration):
+            return "合并视频时长为 \(duration)，预期约为 6 秒。"
+        case .missingAdjustedVideo:
+            return "没有生成画面调整后的视频。"
+        case .unexpectedAdjustedSize(let width, let height):
+            return "画面调整后的视频分辨率为 \(width) × \(height)，预期为 320 × 320。"
+        case .missingCanvasVideo:
+            return "没有生成画布适配后的视频。"
+        case .unexpectedCanvasSize(let width, let height):
+            return "画布适配后尺寸为 \(width) × \(height)，与所选画布比例不符。"
+        case .canvasBackgroundNotVisible:
+            return "自定义画布背景没有出现在导出视频中。"
+        case .missingCompressedVideo:
+            return "没有生成压缩后的视频。"
+        case .invalidCompressedSizeEstimate:
+            return "压缩后体积预估值不正确。"
+        case .missingSubtitledVideo:
+            return "没有生成字幕烧录后的视频。"
+        case .subtitleNotVisible:
+            return "字幕没有出现在导出视频画面中。"
+        case .missingCoverImage:
+            return "没有生成视频封面图片。"
+        case .missingContactSheet:
+            return "没有生成九宫格缩略图。"
+        case .unexpectedContactSheetSize(let width, let height):
+            return "九宫格缩略图尺寸为 \(width) × \(height)，预期为 960 × 540。"
+        case .missingTimeAudioVideo:
+            return "没有生成变速与音频处理后的视频。"
+        case .unexpectedTimeAudioDuration(let duration):
+            return "变速与音频处理后的视频时长为 \(duration)，不符合预期。"
+        case .expectedTimeAudioAudioTrack:
+            return "变速与音频处理后的视频缺少预期的音频轨道。"
+        case .reverseDidNotChangeFrame:
+            return "倒放视频的首帧没有匹配源视频的末段画面。"
+        case .freezeFrameNotHeld:
+            return "定格时间段内的两个画面不一致。"
+        case .missingIntroOutroVideo:
+            return "没有生成带片头片尾的视频。"
+        case .unexpectedIntroOutroDuration(let duration):
+            return "片头片尾视频时长为 \(duration)，预期约为 9 秒。"
+        case .expectedIntroOutroAudioTrack:
+            return "带片头片尾的视频缺少音频轨道。"
+        }
+    }
+}
+
+@main
+struct FrameExtractorSmokeTest {
+    static func main() async {
+        do {
+            let rootURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("build/smoke-test", isDirectory: true)
+            let fileManager = FileManager.default
+            if fileManager.fileExists(atPath: rootURL.path) {
+                try fileManager.removeItem(at: rootURL)
+            }
+            try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
+
+            let settingsSuiteName = "video-toolbox-smoke-test-\(UUID().uuidString)"
+            guard let settingsDefaults = UserDefaults(suiteName: settingsSuiteName) else {
+                throw SmokeTestError.settingsDidNotPersist
+            }
+            settingsDefaults.removePersistentDomain(forName: settingsSuiteName)
+            let settingsDidPersist = await MainActor.run { () -> Bool in
+                let settings = AppSettings(defaults: settingsDefaults)
+                settings.saveLocationBehavior = .fixedFolder
+                settings.fixedDestinationPath = rootURL.path
+                settings.revealResultsWhenFinished = true
+                settings.completionNotificationsEnabled = true
+                settings.defaultFrameImageFormat = .jpeg
+                settings.defaultResolutionOption = .fourTimes
+                settings.defaultCustomLongEdge = 4321
+                settings.defaultConversionFormat = .mkv
+                settings.defaultVideoExportPreset = .p720
+                settings.outputCollisionStrategy = .skipExisting
+                settings.preventSleepDuringProcessing = false
+                settings.saveProcessingTemplate(
+                    name: "测试模板",
+                    values: ["selectedTool": "抽帧", "interval": "0.5"]
+                )
+
+                let restored = AppSettings(defaults: settingsDefaults)
+                let settingsValuesDidPersist = restored.saveLocationBehavior == .fixedFolder &&
+                    restored.fixedDestinationURL == rootURL &&
+                    restored.revealResultsWhenFinished &&
+                    restored.completionNotificationsEnabled &&
+                    restored.defaultFrameImageFormat == .jpeg &&
+                    restored.defaultResolutionOption == .fourTimes &&
+                    restored.defaultCustomLongEdge == 4321 &&
+                    restored.defaultConversionFormat == .mkv &&
+                    restored.defaultVideoExportPreset == .p720 &&
+                    restored.outputCollisionStrategy == .skipExisting &&
+                    !restored.preventSleepDuringProcessing &&
+                    restored.processingTemplates.count == 1 &&
+                    restored.processingTemplates.first?.name == "测试模板" &&
+                    restored.processingTemplates.first?.values == ["selectedTool": "抽帧", "interval": "0.5"]
+                restored.deleteProcessingTemplate(id: restored.processingTemplates[0].id)
+                let templateDeletionDidPersist = AppSettings(defaults: settingsDefaults).processingTemplates.isEmpty
+                return settingsValuesDidPersist && templateDeletionDidPersist
+            }
+            settingsDefaults.removePersistentDomain(forName: settingsSuiteName)
+            guard settingsDidPersist else {
+                throw SmokeTestError.settingsDidNotPersist
+            }
+
+            let videoURL = rootURL.appendingPathComponent("fixture.mov")
+            try await createFixtureVideo(at: videoURL)
+            let sourceMetadata = try await VideoInspector.metadata(for: videoURL)
+            guard sourceMetadata.pixelSize == CGSize(width: 640, height: 360),
+                  sourceMetadata.duration > 2.5,
+                  sourceMetadata.hasAudio == false else {
+                throw SmokeTestError.unexpectedMetadata
+            }
+            let bundledFFmpegURL = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Resources/FFmpeg/ffmpeg")
+
+            let trimmedVideo = try await VideoExporter.exportVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                timeRange: VideoTimeRange(start: 0, end: 2)
+            )
+            guard fileManager.fileExists(atPath: trimmedVideo.outputURL.path) else {
+                throw SmokeTestError.missingExportedVideo
+            }
+            let trimmedMetadata = try await VideoInspector.metadata(for: trimmedVideo.outputURL)
+            guard trimmedMetadata.duration > 1.5, trimmedMetadata.duration < 2.1 else {
+                throw SmokeTestError.unexpectedExportedDuration(trimmedMetadata.duration)
+            }
+
+            let convertedVideo = try await VideoExporter.convertVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                outputFormat: .mp4
+            )
+            guard fileManager.fileExists(atPath: convertedVideo.outputURL.path) else {
+                throw SmokeTestError.missingConvertedVideo
+            }
+            guard convertedVideo.outputURL.pathExtension.lowercased() == "mp4" else {
+                throw SmokeTestError.unexpectedConvertedVideoExtension(convertedVideo.outputURL.pathExtension)
+            }
+            for format in VideoOutputFormat.allCases where format.usesBundledFFmpeg {
+                let externalFormatVideo = try await VideoExporter.convertVideo(
+                    videoURL: videoURL,
+                    destinationURL: rootURL,
+                    preset: .smallerFile,
+                    outputFormat: format,
+                    ffmpegURL: bundledFFmpegURL
+                )
+                guard fileManager.fileExists(atPath: externalFormatVideo.outputURL.path),
+                      let attributes = try? fileManager.attributesOfItem(atPath: externalFormatVideo.outputURL.path),
+                      (attributes[.size] as? NSNumber)?.intValue ?? 0 > 0,
+                      externalFormatVideo.outputURL.pathExtension.lowercased() == format.pathExtension else {
+                    throw SmokeTestError.missingConvertedVideo
+                }
+            }
+
+            let textWatermarkedVideo = try await VideoExporter.exportWatermarkedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                preset: .highQuality,
+                configuration: WatermarkConfiguration(
+                    content: .text("TEXT", fontSize: 72),
+                    opacity: 1,
+                    position: .center
+                )
+            )
+            guard fileManager.fileExists(atPath: textWatermarkedVideo.outputURL.path) else {
+                throw SmokeTestError.missingTextWatermarkedVideo
+            }
+            let textWatermarkedFrame = try await videoFrame(from: textWatermarkedVideo.outputURL)
+            guard containsBrightTextPixel(in: textWatermarkedFrame) else {
+                throw SmokeTestError.textWatermarkNotVisible
+            }
+
+            let watermarkImageURL = rootURL.appendingPathComponent("watermark.png")
+            try createWatermarkImage(at: watermarkImageURL)
+            let imageWatermarkedVideo = try await VideoExporter.exportWatermarkedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                preset: .highQuality,
+                configuration: WatermarkConfiguration(
+                    content: .image(url: watermarkImageURL, widthFraction: 0.25),
+                    opacity: 1,
+                    position: .center
+                )
+            )
+            guard fileManager.fileExists(atPath: imageWatermarkedVideo.outputURL.path) else {
+                throw SmokeTestError.missingImageWatermarkedVideo
+            }
+            let watermarkedMetadata = try await VideoInspector.metadata(for: imageWatermarkedVideo.outputURL)
+            guard watermarkedMetadata.pixelSize == sourceMetadata.pixelSize,
+                  watermarkedMetadata.duration > 2.5 else {
+                throw SmokeTestError.unexpectedWatermarkedMetadata
+            }
+            let imageWatermarkedFrame = try await videoFrame(from: imageWatermarkedVideo.outputURL)
+            guard let centerPixel = pixelColor(in: imageWatermarkedFrame, x: 320, y: 180) else {
+                throw SmokeTestError.cannotReadWatermarkedFrame
+            }
+            guard centerPixel.red > 180, centerPixel.red > centerPixel.blue + 80 else {
+                throw SmokeTestError.watermarkImageNotVisible
+            }
+
+            let exportedGIF = try await VideoExporter.exportGIF(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                timeRange: VideoTimeRange(start: 0, end: 1),
+                longEdge: 320,
+                framesPerSecond: 5
+            ) { _, _ in }
+            guard fileManager.fileExists(atPath: exportedGIF.outputURL.path) else {
+                throw SmokeTestError.missingExportedGIF
+            }
+            guard let gifSource = CGImageSourceCreateWithURL(exportedGIF.outputURL as CFURL, nil),
+                  CGImageSourceGetType(gifSource) == UTType.gif.identifier as CFString,
+                  CGImageSourceGetCount(gifSource) == 5,
+                  let gifImage = CGImageSourceCreateImageAtIndex(gifSource, 0, nil) else {
+                throw SmokeTestError.invalidGIF
+            }
+            guard gifImage.width == 320, gifImage.height == 180 else {
+                throw SmokeTestError.unexpectedGIFImageSize(width: gifImage.width, height: gifImage.height)
+            }
+
+            let speechURL = rootURL.appendingPathComponent("speech.aiff")
+            try createSpeechAudio(at: speechURL)
+            let videoWithAudioURL = rootURL.appendingPathComponent("fixture_with_audio.mov")
+            try await merge(video: videoURL, audio: speechURL, into: videoWithAudioURL)
+            let audioVideoMetadata = try await VideoInspector.metadata(for: videoWithAudioURL)
+            guard audioVideoMetadata.hasAudio else {
+                throw SmokeTestError.audioCompositionFailed
+            }
+            for format in AudioExportFormat.allCases {
+                let exportedAudio = try await VideoExporter.extractAudio(
+                    videoURL: videoWithAudioURL,
+                    destinationURL: rootURL,
+                    format: format,
+                    ffmpegURL: format == .mp3 ? bundledFFmpegURL : nil
+                )
+                let exportedAudioAsset = AVURLAsset(url: exportedAudio.outputURL)
+                let exportedAudioTracks = try await exportedAudioAsset.loadTracks(withMediaType: .audio)
+                guard fileManager.fileExists(atPath: exportedAudio.outputURL.path), !exportedAudioTracks.isEmpty else {
+                    throw SmokeTestError.missingExportedAudio(format.rawValue)
+                }
+                guard exportedAudio.outputURL.pathExtension.lowercased() == format.pathExtension else {
+                    throw SmokeTestError.unexpectedExportedAudioExtension(exportedAudio.outputURL.pathExtension)
+                }
+            }
+
+            let doubleSpeedResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 2,
+                    reversesVideo: false,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 1,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let doubleSpeedMetadata = try await VideoInspector.metadata(for: doubleSpeedResult.outputURL)
+            guard fileManager.fileExists(atPath: doubleSpeedResult.outputURL.path) else {
+                throw SmokeTestError.missingTimeAudioVideo
+            }
+            guard doubleSpeedMetadata.duration > 1.3, doubleSpeedMetadata.duration < 1.7 else {
+                throw SmokeTestError.unexpectedTimeAudioDuration(doubleSpeedMetadata.duration)
+            }
+            guard doubleSpeedMetadata.hasAudio else {
+                throw SmokeTestError.expectedTimeAudioAudioTrack
+            }
+
+            let halfSpeedResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 0.5,
+                    reversesVideo: false,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 1,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let halfSpeedMetadata = try await VideoInspector.metadata(for: halfSpeedResult.outputURL)
+            guard halfSpeedMetadata.duration > 5.5, halfSpeedMetadata.duration < 6.5 else {
+                throw SmokeTestError.unexpectedTimeAudioDuration(halfSpeedMetadata.duration)
+            }
+
+            let reversedResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 1,
+                    reversesVideo: true,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 1,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let reversedFrame = try await videoFrame(from: reversedResult.outputURL, at: 0.1)
+            guard let reversedPixel = pixelColor(in: reversedFrame, x: 320, y: 180),
+                  reversedPixel.red > 200, reversedPixel.green > 80, reversedPixel.blue < 100 else {
+                throw SmokeTestError.reverseDidNotChangeFrame
+            }
+
+            let frozenResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 1,
+                    reversesVideo: false,
+                    freezeFrameTime: 1,
+                    freezeDuration: 1,
+                    originalAudioVolume: 1,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let frozenMetadata = try await VideoInspector.metadata(for: frozenResult.outputURL)
+            guard frozenMetadata.duration > 3.7, frozenMetadata.duration < 4.3 else {
+                throw SmokeTestError.unexpectedTimeAudioDuration(frozenMetadata.duration)
+            }
+            guard frozenMetadata.hasAudio else {
+                throw SmokeTestError.expectedTimeAudioAudioTrack
+            }
+            let earlyFrozenFrame = try await videoFrame(from: frozenResult.outputURL, at: 1.2)
+            let lateFrozenFrame = try await videoFrame(from: frozenResult.outputURL, at: 1.8)
+            guard let earlyPixel = pixelColor(in: earlyFrozenFrame, x: 320, y: 180),
+                  let latePixel = pixelColor(in: lateFrozenFrame, x: 320, y: 180),
+                  abs(Int(earlyPixel.red) - Int(latePixel.red)) < 12,
+                  abs(Int(earlyPixel.green) - Int(latePixel.green)) < 12,
+                  abs(Int(earlyPixel.blue) - Int(latePixel.blue)) < 12 else {
+                throw SmokeTestError.freezeFrameNotHeld
+            }
+
+            let mixedAudioResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 1,
+                    reversesVideo: false,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 0.6,
+                    backgroundMusicURL: speechURL,
+                    backgroundMusicVolume: 0.35,
+                    loopBackgroundMusic: true,
+                    fadeInDuration: 0.25,
+                    fadeOutDuration: 0.25,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let mixedAudioMetadata = try await VideoInspector.metadata(for: mixedAudioResult.outputURL)
+            guard fileManager.fileExists(atPath: mixedAudioResult.outputURL.path),
+                  mixedAudioMetadata.hasAudio,
+                  mixedAudioMetadata.duration > 2.5,
+                  mixedAudioMetadata.duration < 3.2 else {
+                throw SmokeTestError.expectedTimeAudioAudioTrack
+            }
+
+            let introOutroResult = try await VideoExporter.exportVideoWithIntroOutro(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: IntroOutroConfiguration(
+                    introVideoURL: videoURL,
+                    outroVideoURL: videoURL,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let introOutroMetadata = try await VideoInspector.metadata(for: introOutroResult.outputURL)
+            guard fileManager.fileExists(atPath: introOutroResult.outputURL.path) else {
+                throw SmokeTestError.missingIntroOutroVideo
+            }
+            guard introOutroMetadata.duration > 8.5, introOutroMetadata.duration < 9.5 else {
+                throw SmokeTestError.unexpectedIntroOutroDuration(introOutroMetadata.duration)
+            }
+            guard introOutroMetadata.hasAudio else {
+                throw SmokeTestError.expectedIntroOutroAudioTrack
+            }
+
+            let splitResult = try await VideoExporter.splitVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                segmentDuration: 1,
+                preset: .smallerFile,
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard splitResult.outputURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) }) else {
+                throw SmokeTestError.missingSplitVideos
+            }
+            guard splitResult.outputURLs.count == 3 else {
+                throw SmokeTestError.unexpectedSplitVideoCount(splitResult.outputURLs.count)
+            }
+
+            let mergedResult = try await VideoExporter.mergeVideos(
+                videoURLs: [videoURL, videoURL],
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard fileManager.fileExists(atPath: mergedResult.outputURL.path) else {
+                throw SmokeTestError.missingMergedVideo
+            }
+            let mergedMetadata = try await VideoInspector.metadata(for: mergedResult.outputURL)
+            guard mergedMetadata.duration > 5.5, mergedMetadata.duration < 6.5 else {
+                throw SmokeTestError.unexpectedMergedDuration(mergedMetadata.duration)
+            }
+
+            let adjustedResult = try await VideoExporter.exportTransformedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: VideoTransformConfiguration(
+                    cropAspect: .square,
+                    customAspectWidth: 1,
+                    customAspectHeight: 1,
+                    rotation: .clockwise90,
+                    horizontalFlip: false,
+                    resizeOption: .customLongEdge,
+                    customLongEdge: 320,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let adjustedMetadata = try await VideoInspector.metadata(for: adjustedResult.outputURL)
+            guard fileManager.fileExists(atPath: adjustedResult.outputURL.path) else {
+                throw SmokeTestError.missingAdjustedVideo
+            }
+            guard adjustedMetadata.pixelSize == CGSize(width: 320, height: 320) else {
+                throw SmokeTestError.unexpectedAdjustedSize(
+                    width: Int(adjustedMetadata.pixelSize.width),
+                    height: Int(adjustedMetadata.pixelSize.height)
+                )
+            }
+
+            let customCanvasResult = try await VideoExporter.exportCanvasAdaptedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CanvasAdaptationConfiguration(
+                    aspect: .portrait,
+                    backgroundStyle: .customColor,
+                    customBackgroundHex: "F020A0",
+                    contentScale: 1,
+                    verticalOffsetPercent: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard fileManager.fileExists(atPath: customCanvasResult.outputURL.path) else {
+                throw SmokeTestError.missingCanvasVideo
+            }
+            let customCanvasMetadata = try await VideoInspector.metadata(for: customCanvasResult.outputURL)
+            guard customCanvasMetadata.pixelSize == CGSize(width: 360, height: 640) else {
+                throw SmokeTestError.unexpectedCanvasSize(
+                    width: Int(customCanvasMetadata.pixelSize.width),
+                    height: Int(customCanvasMetadata.pixelSize.height)
+                )
+            }
+            let customCanvasFrame = try await videoFrame(from: customCanvasResult.outputURL, at: 0.5)
+            guard let canvasPixel = pixelColor(in: customCanvasFrame, x: 10, y: 10),
+                  canvasPixel.red > 180,
+                  canvasPixel.green < 110,
+                  canvasPixel.blue > 100 else {
+                throw SmokeTestError.canvasBackgroundNotVisible
+            }
+
+            let blackCanvasResult = try await VideoExporter.exportCanvasAdaptedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CanvasAdaptationConfiguration(
+                    aspect: .portrait,
+                    backgroundStyle: .black,
+                    customBackgroundHex: "000000",
+                    contentScale: 1,
+                    verticalOffsetPercent: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let whiteCanvasResult = try await VideoExporter.exportCanvasAdaptedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CanvasAdaptationConfiguration(
+                    aspect: .fourByFive,
+                    backgroundStyle: .white,
+                    customBackgroundHex: "000000",
+                    contentScale: 1,
+                    verticalOffsetPercent: 0,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+
+            let blurCanvasResult = try await VideoExporter.exportCanvasAdaptedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CanvasAdaptationConfiguration(
+                    aspect: .square,
+                    backgroundStyle: .blur,
+                    customBackgroundHex: "000000",
+                    contentScale: 0.8,
+                    verticalOffsetPercent: -10,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let mirrorCanvasResult = try await VideoExporter.exportCanvasAdaptedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CanvasAdaptationConfiguration(
+                    aspect: .fourByFive,
+                    backgroundStyle: .mirror,
+                    customBackgroundHex: "000000",
+                    contentScale: 1.1,
+                    verticalOffsetPercent: 10,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let landscapeCanvasResult = try await VideoExporter.exportCanvasAdaptedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CanvasAdaptationConfiguration(
+                    aspect: .landscape,
+                    backgroundStyle: .mirror,
+                    customBackgroundHex: "000000",
+                    contentScale: 1.1,
+                    verticalOffsetPercent: 10,
+                    preset: .smallerFile
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard fileManager.fileExists(atPath: blurCanvasResult.outputURL.path),
+                  fileManager.fileExists(atPath: mirrorCanvasResult.outputURL.path),
+                  fileManager.fileExists(atPath: blackCanvasResult.outputURL.path),
+                  fileManager.fileExists(atPath: whiteCanvasResult.outputURL.path),
+                  fileManager.fileExists(atPath: landscapeCanvasResult.outputURL.path) else {
+                throw SmokeTestError.missingCanvasVideo
+            }
+            let blurCanvasMetadata = try await VideoInspector.metadata(for: blurCanvasResult.outputURL)
+            let mirrorCanvasMetadata = try await VideoInspector.metadata(for: mirrorCanvasResult.outputURL)
+            let landscapeCanvasMetadata = try await VideoInspector.metadata(for: landscapeCanvasResult.outputURL)
+            guard blurCanvasMetadata.pixelSize == CGSize(width: 640, height: 640),
+                  mirrorCanvasMetadata.pixelSize == CGSize(width: 512, height: 640),
+                  landscapeCanvasMetadata.pixelSize == CGSize(width: 640, height: 360) else {
+                throw SmokeTestError.unexpectedCanvasSize(
+                    width: Int(mirrorCanvasMetadata.pixelSize.width),
+                    height: Int(mirrorCanvasMetadata.pixelSize.height)
+                )
+            }
+            let blackCanvasFrame = try await videoFrame(from: blackCanvasResult.outputURL, at: 0.5)
+            let whiteCanvasFrame = try await videoFrame(from: whiteCanvasResult.outputURL, at: 0.5)
+            guard let blackPixel = pixelColor(in: blackCanvasFrame, x: 10, y: 10),
+                  let whitePixel = pixelColor(in: whiteCanvasFrame, x: 10, y: 10),
+                  blackPixel.red < 50, blackPixel.green < 50, blackPixel.blue < 50,
+                  whitePixel.red > 200, whitePixel.green > 200, whitePixel.blue > 200 else {
+                throw SmokeTestError.canvasBackgroundNotVisible
+            }
+
+            let estimatedCompressedSize = VideoExporter.estimatedCompressedFileSize(
+                duration: sourceMetadata.duration,
+                profile: .message,
+                hasAudio: false
+            )
+            guard estimatedCompressedSize > 0 else {
+                throw SmokeTestError.invalidCompressedSizeEstimate
+            }
+            let compressedResult = try await VideoExporter.exportCompressedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                profile: .message,
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard fileManager.fileExists(atPath: compressedResult.outputURL.path) else {
+                throw SmokeTestError.missingCompressedVideo
+            }
+
+            let subtitleURL = rootURL.appendingPathComponent("fixture.srt")
+            try """
+            1
+            00:00:00,200 --> 00:00:01,800
+            SUBTITLE
+            """.write(to: subtitleURL, atomically: true, encoding: .utf8)
+            let subtitledResult = try await VideoExporter.burnSubtitles(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: SubtitleBurnConfiguration(
+                    subtitleURL: subtitleURL,
+                    fontSize: 56,
+                    position: .bottom,
+                    opacity: 1
+                ),
+                preset: .highQuality
+            )
+            guard fileManager.fileExists(atPath: subtitledResult.outputURL.path) else {
+                throw SmokeTestError.missingSubtitledVideo
+            }
+            let subtitledFrame = try await videoFrame(from: subtitledResult.outputURL, at: 0.5)
+            guard containsBrightTextPixel(in: subtitledFrame) else {
+                throw SmokeTestError.subtitleNotVisible
+            }
+
+            let coverResult = try await VideoExporter.exportCoverImage(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                time: 0.5,
+                longEdge: 320,
+                imageFormat: .png
+            )
+            guard fileManager.fileExists(atPath: coverResult.outputURL.path) else {
+                throw SmokeTestError.missingCoverImage
+            }
+            let lateCoverResult = try await VideoExporter.exportCoverImage(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                time: sourceMetadata.duration + 10,
+                longEdge: 320,
+                imageFormat: .png
+            )
+            guard fileManager.fileExists(atPath: lateCoverResult.outputURL.path) else {
+                throw SmokeTestError.missingCoverImage
+            }
+            let contactSheetResult = try await VideoExporter.exportContactSheet(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: ContactSheetConfiguration(rows: 3, columns: 3, longEdge: 960, imageFormat: .png)
+            )
+            guard fileManager.fileExists(atPath: contactSheetResult.outputURL.path),
+                  let contactSource = CGImageSourceCreateWithURL(contactSheetResult.outputURL as CFURL, nil),
+                  let contactImage = CGImageSourceCreateImageAtIndex(contactSource, 0, nil) else {
+                throw SmokeTestError.missingContactSheet
+            }
+            guard contactImage.width == 960, contactImage.height == 540 else {
+                throw SmokeTestError.unexpectedContactSheetSize(width: contactImage.width, height: contactImage.height)
+            }
+
+            let result = try await FrameExtractor.extract(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                interval: 1.0,
+                outputResolution: .original
+            ) { _, _ in }
+            guard result.outputDirectory.lastPathComponent == "fixture" else {
+                throw SmokeTestError.unexpectedOutputDirectory(result.outputDirectory.lastPathComponent)
+            }
+            let existingOutputWasSkipped: Bool
+            do {
+                _ = try await FrameExtractor.extract(
+                    videoURL: videoURL,
+                    destinationURL: rootURL,
+                    interval: 1.0,
+                    outputResolution: .original,
+                    collisionStrategy: .skipExisting
+                ) { _, _ in }
+                existingOutputWasSkipped = false
+            } catch FrameExtractionError.outputAlreadyExists {
+                existingOutputWasSkipped = true
+            }
+            guard existingOutputWasSkipped else {
+                throw SmokeTestError.existingOutputWasNotSkipped
+            }
+            let secondResult = try await FrameExtractor.extract(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                interval: 1.0,
+                outputResolution: .multiplier(2)
+            ) { _, _ in }
+            guard secondResult.outputDirectory.lastPathComponent == "fixture 2" else {
+                throw SmokeTestError.unexpectedCollisionDirectory(secondResult.outputDirectory.lastPathComponent)
+            }
+
+            let images = try fileManager.contentsOfDirectory(
+                at: result.outputDirectory,
+                includingPropertiesForKeys: nil
+            ).filter { $0.pathExtension.lowercased() == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            guard images.count == 3 else {
+                throw SmokeTestError.unexpectedFrameCount(images.count)
+            }
+            guard let source = CGImageSourceCreateWithURL(images[0] as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw SmokeTestError.invalidPNG
+            }
+            guard image.width == 640, image.height == 360 else {
+                throw SmokeTestError.unexpectedImageSize(width: image.width, height: image.height)
+            }
+
+            let doubledImages = try fileManager.contentsOfDirectory(
+                at: secondResult.outputDirectory,
+                includingPropertiesForKeys: nil
+            ).filter { $0.pathExtension.lowercased() == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            guard doubledImages.count == 3,
+                  let doubledSource = CGImageSourceCreateWithURL(doubledImages[0] as CFURL, nil),
+                  let doubledImage = CGImageSourceCreateImageAtIndex(doubledSource, 0, nil),
+                  doubledImage.width == 1280, doubledImage.height == 720 else {
+                throw SmokeTestError.unexpectedImageSize(width: doubledImages.count, height: 0)
+            }
+
+            let fourTimesResult = try await FrameExtractor.extract(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                interval: 1.0,
+                outputResolution: .multiplier(4)
+            ) { _, _ in }
+            let fourTimesImages = try fileManager.contentsOfDirectory(
+                at: fourTimesResult.outputDirectory,
+                includingPropertiesForKeys: nil
+            ).filter { $0.pathExtension.lowercased() == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            guard fourTimesImages.count == 3,
+                  let fourTimesSource = CGImageSourceCreateWithURL(fourTimesImages[0] as CFURL, nil),
+                  let fourTimesImage = CGImageSourceCreateImageAtIndex(fourTimesSource, 0, nil),
+                  fourTimesImage.width == 2560, fourTimesImage.height == 1440 else {
+                throw SmokeTestError.unexpectedImageSize(width: fourTimesImages.count, height: 0)
+            }
+
+            let customResult = try await FrameExtractor.extract(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                interval: 1.0,
+                outputResolution: .longEdge(1000)
+            ) { _, _ in }
+            let customImages = try fileManager.contentsOfDirectory(
+                at: customResult.outputDirectory,
+                includingPropertiesForKeys: nil
+            ).filter { $0.pathExtension.lowercased() == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            guard customImages.count == 3,
+                  let customSource = CGImageSourceCreateWithURL(customImages[0] as CFURL, nil),
+                  let customImage = CGImageSourceCreateImageAtIndex(customSource, 0, nil),
+                  customImage.width == 1000, customImage.height == 563 else {
+                throw SmokeTestError.unexpectedImageSize(width: customImages.count, height: 0)
+            }
+
+            for format in [FrameImageFormat.jpeg, .heic, .tiff] {
+                let formatResult = try await FrameExtractor.extract(
+                    videoURL: videoURL,
+                    destinationURL: rootURL,
+                    interval: 1.0,
+                    outputResolution: .original,
+                    imageFormat: format
+                ) { _, _ in }
+                let formatImages = try fileManager.contentsOfDirectory(
+                    at: formatResult.outputDirectory,
+                    includingPropertiesForKeys: nil
+                ).filter { $0.pathExtension.lowercased() == format.pathExtension }
+                guard formatImages.count == 3,
+                      let formatSource = CGImageSourceCreateWithURL(formatImages[0] as CFURL, nil),
+                      CGImageSourceGetType(formatSource) == format.utType.identifier as CFString,
+                      let formatImage = CGImageSourceCreateImageAtIndex(formatSource, 0, nil),
+                      formatImage.width == 640,
+                      formatImage.height == 360 else {
+                    throw SmokeTestError.invalidPNG
+                }
+            }
+
+            print("Smoke test passed: settings/template persistence, collision skipping, trim/split/merge, intro/outro with silent clips, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, metadata, format conversion, text/image watermarked video, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF, and multi-format frame extraction")
+        } catch {
+            fputs("Smoke test failed: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+    }
+
+    private static func createFixtureVideo(at outputURL: URL) async throws {
+        let width = 640
+        let height = 360
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height
+            ]
+        )
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: attributes
+        )
+        guard writer.canAdd(input) else {
+            throw SmokeTestError.cannotCreateWriterInput
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? SmokeTestError.videoCreationFailed
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        for index in 0 ..< 3 {
+            guard input.isReadyForMoreMediaData else {
+                throw SmokeTestError.writerNotReady
+            }
+            guard let pixelBuffer = makePixelBuffer(
+                width: width,
+                height: height,
+                color: [(0x34, 0xA8, 0xEB), (0x5C, 0xC8, 0x4D), (0xFF, 0x95, 0x00)][index]
+            ) else {
+                throw SmokeTestError.cannotCreatePixelBuffer
+            }
+            let timestamp = CMTime(value: Int64(index), timescale: 1)
+            guard adaptor.append(pixelBuffer, withPresentationTime: timestamp) else {
+                throw writer.error ?? SmokeTestError.videoCreationFailed
+            }
+        }
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting {
+                continuation.resume()
+            }
+        }
+        guard writer.status == .completed else {
+            throw writer.error ?? SmokeTestError.videoCreationFailed
+        }
+    }
+
+    private static func createSpeechAudio(at outputURL: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        process.arguments = ["-o", outputURL.path, "Video toolbox smoke test"]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw SmokeTestError.speechSynthesisFailed
+        }
+    }
+
+    private static func createWatermarkImage(at outputURL: URL) throws {
+        let width = 128
+        let height = 128
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw SmokeTestError.cannotCreateWatermarkImage
+        }
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = context.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(
+                  outputURL as CFURL,
+                  UTType.png.identifier as CFString,
+                  1,
+                  nil
+              ) else {
+            throw SmokeTestError.cannotCreateWatermarkImage
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            throw SmokeTestError.cannotCreateWatermarkImage
+        }
+    }
+
+    private static func videoFrame(from videoURL: URL, at time: Double = 0) async throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: videoURL))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try await withCheckedThrowingContinuation { continuation in
+            generator.generateCGImageAsynchronously(for: CMTime(seconds: time, preferredTimescale: 600)) { image, _, error in
+                if let image {
+                    continuation.resume(returning: image)
+                } else {
+                    continuation.resume(throwing: error ?? SmokeTestError.cannotReadWatermarkedFrame)
+                }
+            }
+        }
+    }
+
+    private static func pixelColor(in image: CGImage, x: Int, y: Int) -> (red: UInt8, green: UInt8, blue: UInt8)? {
+        guard x >= 0, y >= 0, x < image.width, y < image.height,
+              let context = CGContext(
+                  data: nil,
+                  width: 1,
+                  height: 1,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return (red: bytes[0], green: bytes[1], blue: bytes[2])
+    }
+
+    private static func containsBrightTextPixel(in image: CGImage) -> Bool {
+        let width = image.width
+        let height = image.height
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        for offset in stride(from: 0, to: width * height * 4, by: 4) {
+            if bytes[offset] > 235, bytes[offset + 1] > 235, bytes[offset + 2] > 235 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func merge(video videoURL: URL, audio audioURL: URL, into outputURL: URL) async throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        let audioAsset = AVURLAsset(url: audioURL)
+        guard let videoTrack = try await videoAsset.loadTracks(withMediaType: .video).first,
+              let audioTrack = try await audioAsset.loadTracks(withMediaType: .audio).first else {
+            throw SmokeTestError.audioCompositionFailed
+        }
+        let videoDuration = try await videoAsset.load(.duration)
+        let audioDuration = try await audioAsset.load(.duration)
+        let composition = AVMutableComposition()
+        guard let compositionVideoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let compositionAudioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw SmokeTestError.audioCompositionFailed
+        }
+        try compositionVideoTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: videoDuration),
+            of: videoTrack,
+            at: .zero
+        )
+        try compositionAudioTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTimeMinimum(videoDuration, audioDuration)),
+            of: audioTrack,
+            at: .zero
+        )
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw SmokeTestError.audioCompositionFailed
+        }
+        try await session.export(to: outputURL, as: .mov)
+    }
+
+    private static func makePixelBuffer(
+        width: Int,
+        height: Int,
+        color: (UInt8, UInt8, UInt8)
+    ) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let result = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
+            &buffer
+        )
+        guard result == kCVReturnSuccess, let buffer else { return nil }
+
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        for row in 0 ..< height {
+            let rowStart = row * bytesPerRow
+            for column in stride(from: 0, to: width * 4, by: 4) {
+                bytes[rowStart + column] = color.2
+                bytes[rowStart + column + 1] = color.1
+                bytes[rowStart + column + 2] = color.0
+                bytes[rowStart + column + 3] = 255
+            }
+        }
+        return buffer
+    }
+}

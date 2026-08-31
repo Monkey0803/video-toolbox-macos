@@ -1,0 +1,17 @@
+# Local build products and test fixtures
+/build/
+
+# macOS Finder metadata
+.DS_Store
+
+# Xcode / Swift temporary data
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+xcuserdata/
+
+# Editor and temporary files
+.idea/
+.vscode/
+*.swp
+*.tmp
