@@ -1,0 +1,128 @@
+# Video Toolbox for macOS
+
+[中文说明](README.md)
+
+Video Toolbox is a native, local-first video utility for Apple Silicon Macs. It supports frame extraction, editing-oriented exports, format conversion, watermarking, subtitle burn-in, audio handling, and lightweight batch video workflows. Processing stays on the local Mac; the app does not require an account, cloud upload, Homebrew, or a separately installed FFmpeg.
+
+## Requirements
+
+- Apple Silicon Mac (arm64)
+- macOS 13.0 or later
+
+The bundled application includes arm64 builds of FFmpeg and ffprobe. It does not run on Intel Macs.
+
+## Download and run
+
+1. Download `VideoToolbox-2.4.0-macos-arm64.zip` from the latest GitHub Release.
+2. Double-click the ZIP file to extract `视频工具箱.app`.
+3. Drag the app to `/Applications` if desired, then open it.
+
+The release build is ad-hoc signed for local use and is **not notarized with Apple**. macOS may show a security warning the first time it is opened. If that happens, control-click the app, choose **Open**, then confirm **Open** in the dialog. Only do this for a ZIP downloaded from this repository's official Release page.
+
+## Build from source
+
+```bash
+git clone https://github.com/Monkey0803/video-toolbox-macos.git
+cd video-toolbox-macos
+./build_app.sh
+open "build/视频工具箱.app"
+```
+
+Run the end-to-end smoke test with:
+
+```bash
+./run_smoke_test.sh
+```
+
+## Features
+
+1. **Frame extraction**
+   - Extract PNG, JPEG, HEIC, or TIFF frames at a selected interval.
+   - Export at original size, 2×, 4×, or a custom long edge.
+   - PNG and TIFF are lossless; JPEG and HEIC use high-quality compression.
+
+2. **Trim and export**
+   - Trim a video by time range.
+   - Use the visual timeline to set start and end points precisely.
+   - Export MP4 or MOV using a selected quality preset.
+
+3. **Split and merge**
+   - Split each queued video into fixed-duration clips.
+   - Merge two or more queued videos in drag-and-drop queue order.
+
+4. **Video transform**
+   - Crop to 16:9, 9:16, 1:1, 4:3, or a custom aspect ratio.
+   - Rotate, flip horizontally, and export at original size, 4K, 1080P, 720P, or a custom long edge.
+
+5. **Canvas adaptation and background fill**
+   - Place video in 16:9, 9:16, 1:1, or 4:5 canvases.
+   - Choose black, white, custom-color, blurred, or mirrored backgrounds.
+   - Adjust foreground scale and vertical position while retaining the original audio track.
+
+6. **Compression and size estimation**
+   - Web HD, social sharing, messaging, and email presets.
+   - Estimated output size based on target bitrate before export.
+
+7. **Format conversion**
+   - Convert to MP4, MOV, M4V, MKV, AVI, FLV, or MPEG-TS.
+   - MP4, MOV, and M4V use macOS export services when possible; other containers use bundled FFmpeg.
+
+8. **SRT subtitle burn-in**
+   - Burn standard `.srt` subtitles into the picture.
+   - Control font size, position, and opacity.
+
+9. **Cover images and contact sheets**
+   - Extract a cover frame at a specified time.
+   - Generate 1–6 row by 1–6 column contact sheets.
+   - Export PNG, JPEG, HEIC, or TIFF.
+
+10. **Text and image watermarks**
+    - Add a text watermark or an image watermark with alpha transparency.
+    - Control font size, opacity, image width, and any of nine placement positions.
+
+11. **GIF export**
+    - Export a chosen time range as a looping GIF.
+    - Configure GIF long edge and frame rate; each GIF is capped at 600 frames.
+
+12. **Audio extraction**
+    - Extract M4A (AAC), MP3 (192 kbps), WAV, AIFF, or CAF.
+    - MP3 uses the bundled encoder; no Homebrew, LAME, or system FFmpeg installation is required.
+
+13. **Speed and audio controls**
+    - Export at 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, or 2× speed.
+    - Reverse video and its original audio together.
+    - Freeze a frame at a point on the processed timeline; silence is inserted in the original track to keep audio and video in sync.
+    - Mix original audio and optional background music, control their volumes independently, loop BGM, and apply audio fade-in/fade-out.
+
+14. **Intro and outro**
+    - Add an optional intro and/or outro clip to every queued video.
+    - Different resolutions are scaled proportionally and padded to the main video's dimensions.
+    - Silent intro/outro clips receive a silent audio track so the final output remains synchronized.
+
+## Batch workflow and templates
+
+- Add multiple videos and process them in queue order.
+- Drag items to reorder the queue; merge uses this exact order.
+- A failed item does not stop the rest of the queue.
+- Click **Show Results in Finder** to reveal successful outputs.
+- Built-in templates include Social 1080P, Fast Messaging, High-resolution PNG Frames, Portrait Blur Background, and Slow Motion Fade.
+- Save custom templates for the current tool and its parameters. Template paths for subtitles, image watermarks, BGM, intro, and outro are cleared safely if their source file no longer exists.
+
+## Settings
+
+The Settings button in the upper-right corner opens a separate settings window. Settings persist on the current Mac.
+
+- **General**: last-used folder, ask-every-time, or fixed output folder; Finder reveal and system-notification preferences.
+- **Output**: default frame format, resolution mode, conversion format, export quality, and naming-collision behavior.
+- **Processing**: prevent the Mac from sleeping while work is running.
+- **Advanced and About**: app version, bundled FFmpeg/LAME information, local-processing details, and license files.
+
+## License and third-party components
+
+The Swift source code is released under the [MIT License](LICENSE).
+
+Bundled FFmpeg and LAME components remain under their respective LGPL licenses. The FFmpeg build is arm64-only and excludes GPL and nonfree components. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the files in [ThirdParty/FFmpeg](ThirdParty/FFmpeg) for full notices, licenses, build details, and the reproducible build script.
+
+## Verification
+
+`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template persistence, metadata inspection, trim/split/merge, intro/outro stitching with silent clips, transform, canvas backgrounds, compression estimation, subtitle burn-in, cover/contact sheet generation, format conversion, text/image watermark output, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF export, and multi-format frame extraction.
