@@ -19,7 +19,39 @@ struct MetadataOutcome: Sendable {
 struct BatchOutcome: Sendable {
     let resultURLs: [URL]
     let failures: [String]
+    let wasCancelled: Bool
+
+    init(resultURLs: [URL], failures: [String], wasCancelled: Bool = false) {
+        self.resultURLs = resultURLs
+        self.failures = failures
+        self.wasCancelled = wasCancelled
+    }
 }
+
+private final class BatchCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isRequested = false
+
+    func request() {
+        lock.lock()
+        defer { lock.unlock() }
+        isRequested = true
+    }
+
+    func requested() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isRequested
+    }
+
+    func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        isRequested = false
+    }
+}
+
+private let batchCancellation = BatchCancellation()
 
 private struct QueueDropDelegate: DropDelegate {
     let moveToTarget: () -> Void
@@ -475,7 +507,7 @@ enum SplitMergeMode: String, CaseIterable, Identifiable {
 }
 
 enum ThumbnailMode: String, CaseIterable, Identifiable {
-    case cover = "提取封面"
+    case cover = "封面编辑"
     case contactSheet = "九宫格缩略图"
 
     var id: Self { self }
@@ -505,6 +537,7 @@ final class VideoToolboxViewModel: ObservableObject {
     private let settings: AppSettings
     private var processingActivity: NSObjectProtocol?
     private var draggingQueueID: String?
+    private var historyReexportPreviousCollisionStrategy: OutputCollisionStrategy?
 
     @Published private(set) var queue: [QueuedVideo] = []
     @Published private(set) var selectedQueueID: String?
@@ -537,6 +570,13 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published var subtitleOpacity = 1.0
     @Published var thumbnailMode: ThumbnailMode = .cover
     @Published var coverTime = 0.0
+    @Published var coverAspect: CoverCanvasAspect = .landscape
+    @Published var coverBackgroundStyle: CoverBackgroundStyle = .blur
+    @Published var coverBackgroundColor = Color.black
+    @Published var coverTitle = ""
+    @Published var coverSubtitle = ""
+    @Published var coverLogoURL: URL?
+    @Published var coverImageWatermarkURL: URL?
     @Published var thumbnailLongEdge = 1280
     @Published var thumbnailImageFormat: FrameImageFormat = .png
     @Published var contactSheetRows = 3
@@ -572,6 +612,7 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published private(set) var metadata: VideoMetadata?
     @Published private(set) var isInspecting = false
     @Published private(set) var isProcessing = false
+    @Published private(set) var isCancellationRequested = false
     @Published private(set) var currentVideoIndex = 0
     @Published private(set) var totalVideos = 0
     @Published private(set) var completedFrames = 0
@@ -655,7 +696,7 @@ final class VideoToolboxViewModel: ObservableObject {
         case .conversion: prefix = "批量转换格式"
         case .subtitles: prefix = "批量烧录字幕"
         case .thumbnails:
-            prefix = thumbnailMode == .cover ? "批量提取封面" : "批量生成缩略图"
+            prefix = thumbnailMode == .cover ? "批量编辑封面" : "批量生成缩略图"
         case .watermark: prefix = "批量添加水印"
         case .gif: prefix = "批量转 GIF"
         case .audio: prefix = "批量导出 \(audioFormat.rawValue)"
@@ -682,6 +723,10 @@ final class VideoToolboxViewModel: ObservableObject {
 
     var savedProcessingTemplates: [ProcessingTemplate] {
         settings.processingTemplates
+    }
+
+    var processingHistory: [ProcessingHistoryRecord] {
+        settings.processingHistory
     }
 
     var builtInProcessingTemplates: [ProcessingTemplate] {
@@ -809,6 +854,12 @@ final class VideoToolboxViewModel: ObservableObject {
         if let rawValue = values["thumbnailImageFormat"], let value = FrameImageFormat(rawValue: rawValue) {
             thumbnailImageFormat = value
         }
+        if let rawValue = values["coverAspect"], let value = CoverCanvasAspect(rawValue: rawValue) {
+            coverAspect = value
+        }
+        if let rawValue = values["coverBackgroundStyle"], let value = CoverBackgroundStyle(rawValue: rawValue) {
+            coverBackgroundStyle = value
+        }
         if let rawValue = values["watermarkSource"], let value = WatermarkSource(rawValue: rawValue) {
             watermarkSource = value
         }
@@ -892,6 +943,21 @@ final class VideoToolboxViewModel: ObservableObject {
         if let hex = values["canvasCustomBackgroundHex"], let color = canvasColor(from: hex) {
             canvasCustomBackgroundColor = color
         }
+        if let hex = values["coverBackgroundHex"], let color = canvasColor(from: hex) {
+            coverBackgroundColor = color
+        }
+        coverTitle = values["coverTitle"] ?? coverTitle
+        coverSubtitle = values["coverSubtitle"] ?? coverSubtitle
+        if let path = values["coverLogoPath"] {
+            coverLogoURL = !path.isEmpty && FileManager.default.fileExists(atPath: path)
+                ? URL(fileURLWithPath: path)
+                : nil
+        }
+        if let path = values["coverImageWatermarkPath"] {
+            coverImageWatermarkURL = !path.isEmpty && FileManager.default.fileExists(atPath: path)
+                ? URL(fileURLWithPath: path)
+                : nil
+        }
 
         statusMessage = "已套用处理模板：\(template.name)"
         isError = false
@@ -900,6 +966,53 @@ final class VideoToolboxViewModel: ObservableObject {
     func deleteProcessingTemplate(_ template: ProcessingTemplate) {
         settings.deleteProcessingTemplate(id: template.id)
         statusMessage = "已删除处理模板：\(template.name)"
+        isError = false
+    }
+
+    func revealHistoryFiles(_ paths: [String]) {
+        let existingURLs = paths.map(URL.init(fileURLWithPath:)).filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existingURLs.isEmpty else {
+            statusMessage = "记录中的文件已不存在，无法在 Finder 中定位。"
+            isError = true
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting(existingURLs)
+    }
+
+    func reexportHistory(_ record: ProcessingHistoryRecord) {
+        guard !isProcessing else { return }
+        let existingInputs = record.inputPaths
+            .map(URL.init(fileURLWithPath:))
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existingInputs.isEmpty else {
+            showError("历史任务的输入文件已不存在，无法重新导出。")
+            return
+        }
+        queue = existingInputs.map(QueuedVideo.init(url:))
+        selectedQueueID = queue.first?.id
+        if let previousOutput = record.outputPaths.first {
+            let previousFolder = URL(fileURLWithPath: previousOutput).deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: previousFolder.path) {
+                destinationURL = previousFolder
+            }
+        }
+        applyProcessingTemplate(ProcessingTemplate(name: "历史任务：\(record.toolName)", values: record.values))
+        historyReexportPreviousCollisionStrategy = settings.outputCollisionStrategy
+        settings.outputCollisionStrategy = .automaticNumbering
+        statusMessage = "已恢复历史任务参数；将使用自动编号保护原输出。"
+        isError = false
+        startSelectedTool()
+    }
+
+    func deleteHistory(_ record: ProcessingHistoryRecord) {
+        settings.deleteProcessingHistory(id: record.id)
+        statusMessage = "已删除历史任务记录。"
+        isError = false
+    }
+
+    func clearHistory() {
+        settings.clearProcessingHistory()
+        statusMessage = "已清除全部任务历史。"
         isError = false
     }
 
@@ -933,6 +1046,13 @@ final class VideoToolboxViewModel: ObservableObject {
             "subtitleOpacity": String(subtitleOpacity),
             "thumbnailMode": thumbnailMode.rawValue,
             "coverTime": String(coverTime),
+            "coverAspect": coverAspect.rawValue,
+            "coverBackgroundStyle": coverBackgroundStyle.rawValue,
+            "coverBackgroundHex": coverBackgroundHex,
+            "coverTitle": coverTitle,
+            "coverSubtitle": coverSubtitle,
+            "coverLogoPath": coverLogoURL?.path ?? "",
+            "coverImageWatermarkPath": coverImageWatermarkURL?.path ?? "",
             "thumbnailLongEdge": String(thumbnailLongEdge),
             "thumbnailImageFormat": thumbnailImageFormat.rawValue,
             "contactSheetRows": String(contactSheetRows),
@@ -992,6 +1112,16 @@ final class VideoToolboxViewModel: ObservableObject {
 
     private var canvasCustomBackgroundHex: String {
         let color = NSColor(canvasCustomBackgroundColor).usingColorSpace(.sRGB) ?? .black
+        return String(
+            format: "%02X%02X%02X",
+            Int((color.redComponent * 255).rounded()),
+            Int((color.greenComponent * 255).rounded()),
+            Int((color.blueComponent * 255).rounded())
+        )
+    }
+
+    private var coverBackgroundHex: String {
+        let color = NSColor(coverBackgroundColor).usingColorSpace(.sRGB) ?? .black
         return String(
             format: "%02X%02X%02X",
             Int((color.redComponent * 255).rounded()),
@@ -1262,6 +1392,33 @@ final class VideoToolboxViewModel: ObservableObject {
         }
     }
 
+    func chooseCoverLogo() {
+        chooseCoverImage(title: "选择封面 Logo") { [weak self] url in
+            self?.coverLogoURL = url
+            self?.statusMessage = "已选择封面 Logo：\(url.lastPathComponent)"
+            self?.isError = false
+        }
+    }
+
+    func chooseCoverImageWatermark() {
+        chooseCoverImage(title: "选择封面图片水印") { [weak self] url in
+            self?.coverImageWatermarkURL = url
+            self?.statusMessage = "已选择封面图片水印：\(url.lastPathComponent)"
+            self?.isError = false
+        }
+    }
+
+    private func chooseCoverImage(title: String, completion: (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.allowedContentTypes = [.image]
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        completion(url)
+    }
+
     private func chooseAttachedVideo(title: String, message: String, completion: (URL) -> Void) {
         let panel = NSOpenPanel()
         panel.title = title
@@ -1389,6 +1546,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(
                         videoIndex: offset + 1,
                         totalVideos: videos.count,
@@ -1416,7 +1576,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "抽帧")
         }
@@ -1445,6 +1605,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let metadata = try await VideoInspector.metadata(for: videoURL)
@@ -1464,7 +1627,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "视频导出")
         }
@@ -1483,6 +1646,9 @@ final class VideoToolboxViewModel: ObservableObject {
             beginProcessing(message: "准备合并队列中的视频…", videoCount: 1)
             Task { [weak self] in
                 let outcome = await Task.detached(priority: .userInitiated) {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: [], failures: [], wasCancelled: true)
+                    }
                     do {
                         let result = try await VideoExporter.mergeVideos(
                             videoURLs: videos,
@@ -1490,7 +1656,11 @@ final class VideoToolboxViewModel: ObservableObject {
                             preset: preset,
                             collisionStrategy: collisionStrategy
                         )
-                        return BatchOutcome(resultURLs: [result.outputURL], failures: [])
+                        return BatchOutcome(
+                            resultURLs: [result.outputURL],
+                            failures: [],
+                            wasCancelled: batchCancellation.requested()
+                        )
                     } catch {
                         return BatchOutcome(resultURLs: [], failures: ["队列合并：\(error.localizedDescription)"])
                     }
@@ -1516,6 +1686,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.splitVideo(
@@ -1530,7 +1703,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "视频分割")
         }
@@ -1568,6 +1741,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportTransformedVideo(
@@ -1581,7 +1757,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "画面调整")
         }
@@ -1613,6 +1789,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportCanvasAdaptedVideo(
@@ -1626,7 +1805,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "画布适配")
         }
@@ -1646,6 +1825,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportCompressedVideo(
@@ -1659,7 +1841,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "视频压缩")
         }
@@ -1693,6 +1875,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.burnSubtitles(
@@ -1707,7 +1892,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "字幕烧录")
         }
@@ -1733,6 +1918,18 @@ final class VideoToolboxViewModel: ObservableObject {
         let imageFormat = thumbnailImageFormat
         let rows = contactSheetRows
         let columns = contactSheetColumns
+        let coverConfiguration = CoverEditConfiguration(
+            time: coverTime,
+            longEdge: longEdge,
+            imageFormat: imageFormat,
+            aspect: coverAspect,
+            backgroundStyle: coverBackgroundStyle,
+            backgroundColorHex: coverBackgroundHex,
+            title: coverTitle,
+            subtitle: coverSubtitle,
+            logoURL: coverLogoURL,
+            imageWatermarkURL: coverImageWatermarkURL
+        )
         let collisionStrategy = settings.outputCollisionStrategy
         beginProcessing(message: "准备批量生成缩略图…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
@@ -1745,17 +1942,18 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result: MediaExportResult
                         switch mode {
                         case .cover:
-                            result = try await VideoExporter.exportCoverImage(
+                            result = try await VideoExporter.exportEditedCoverImage(
                                 videoURL: videoURL,
                                 destinationURL: destinationURL,
-                                time: coverTime,
-                                longEdge: longEdge,
-                                imageFormat: imageFormat,
+                                configuration: coverConfiguration,
                                 collisionStrategy: collisionStrategy
                             )
                         case .contactSheet:
@@ -1776,9 +1974,9 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
-            self?.finishBatch(outcome, successLabel: mode == .cover ? "封面提取" : "缩略图生成")
+            self?.finishBatch(outcome, successLabel: mode == .cover ? "封面编辑导出" : "缩略图生成")
         }
     }
 
@@ -1798,6 +1996,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.convertVideo(
@@ -1812,7 +2013,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "格式转换")
         }
@@ -1865,6 +2066,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportWatermarkedVideo(
@@ -1879,7 +2083,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "水印导出")
         }
@@ -1900,6 +2104,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.extractAudio(
@@ -1913,7 +2120,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "\(format.rawValue) 音频导出")
         }
@@ -1959,6 +2166,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportTimeAdjustedVideo(
@@ -1972,7 +2182,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "变速与音频处理")
         }
@@ -2001,6 +2211,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportVideoWithIntroOutro(
@@ -2014,7 +2227,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "片头片尾导出")
         }
@@ -2038,6 +2251,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(videoIndex: offset + 1, totalVideos: videos.count, name: videoURL.lastPathComponent)
                     do {
                         let result = try await VideoExporter.exportPrivacyMaskedVideo(
@@ -2051,7 +2267,7 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "隐私遮挡导出")
         }
@@ -2095,6 +2311,9 @@ final class VideoToolboxViewModel: ObservableObject {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
+                    if batchCancellation.requested() {
+                        return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: true)
+                    }
                     await reporter.report(
                         videoIndex: offset + 1,
                         totalVideos: videos.count,
@@ -2127,14 +2346,16 @@ final class VideoToolboxViewModel: ObservableObject {
                         failures.append("\(videoURL.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
-                return BatchOutcome(resultURLs: results, failures: failures)
+                return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
             }.value
             self?.finishBatch(outcome, successLabel: "GIF 导出")
         }
     }
 
     private func beginProcessing(message: String, videoCount: Int) {
+        batchCancellation.reset()
         isProcessing = true
+        isCancellationRequested = false
         isError = false
         resultURLs = []
         failureMessages = []
@@ -2152,11 +2373,27 @@ final class VideoToolboxViewModel: ObservableObject {
     }
 
     private func finishBatch(_ outcome: BatchOutcome, successLabel: String) {
+        if let historyReexportPreviousCollisionStrategy {
+            settings.outputCollisionStrategy = historyReexportPreviousCollisionStrategy
+            self.historyReexportPreviousCollisionStrategy = nil
+        }
         isProcessing = false
+        isCancellationRequested = false
         endProcessingActivity()
         resultURLs = outcome.resultURLs
         failureMessages = outcome.failures
-        if outcome.failures.isEmpty {
+        settings.appendProcessingHistory(
+            toolName: selectedTool.rawValue,
+            inputURLs: queue.map(\.url),
+            outputURLs: outcome.resultURLs,
+            failureMessages: outcome.failures,
+            values: currentTemplateValues,
+            status: outcome.wasCancelled ? .cancelled : nil
+        )
+        if outcome.wasCancelled {
+            isError = false
+            statusMessage = "已取消\(successLabel)：已完成 \(outcome.resultURLs.count) 个视频，未继续处理剩余队列。"
+        } else if outcome.failures.isEmpty {
             isError = false
             statusMessage = "\(successLabel)完成：成功处理 \(outcome.resultURLs.count) 个视频。"
         } else if outcome.resultURLs.isEmpty {
@@ -2175,10 +2412,22 @@ final class VideoToolboxViewModel: ObservableObject {
     }
 
     private func showError(_ message: String) {
+        if let historyReexportPreviousCollisionStrategy {
+            settings.outputCollisionStrategy = historyReexportPreviousCollisionStrategy
+            self.historyReexportPreviousCollisionStrategy = nil
+        }
         isProcessing = false
+        isCancellationRequested = false
         endProcessingActivity()
         isError = true
         statusMessage = message
+    }
+
+    func cancelCurrentProcessing() {
+        guard isProcessing, !isCancellationRequested else { return }
+        isCancellationRequested = true
+        statusMessage = "已请求取消：当前文件处理完成后将停止剩余队列。"
+        batchCancellation.request()
     }
 
     private func endProcessingActivity() {
@@ -2263,6 +2512,7 @@ struct ContentView: View {
                 metadataSection
                 destinationSection
                 templateSection
+                historySection
                 toolPicker
 
                 GroupBox(model.selectedTool.rawValue) {
@@ -2464,6 +2714,75 @@ struct ContentView: View {
             }
             .padding(.vertical, 4)
         }
+    }
+
+    @ViewBuilder
+    private var historySection: some View {
+        if !model.processingHistory.isEmpty {
+            GroupBox("任务历史") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("最多保留 100 条；重新导出会恢复参数，并以自动编号保留已有输出。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清除全部", role: .destructive, action: model.clearHistory)
+                            .focusable(false)
+                            .disabled(model.isProcessing)
+                    }
+                    ForEach(model.processingHistory.prefix(8)) { record in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(record.toolName).font(.subheadline.weight(.semibold))
+                                Text(record.status.displayName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(historyStatusColor(record.status))
+                                Spacer()
+                                Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("输入 \(record.inputPaths.count) 个 · 输出 \(record.outputPaths.count) 个 · \(historyFileStatus(record))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("定位输入") { model.revealHistoryFiles(record.inputPaths) }
+                                    .focusable(false)
+                                Button("定位输出") { model.revealHistoryFiles(record.outputPaths) }
+                                    .focusable(false)
+                                Button("重新导出") { model.reexportHistory(record) }
+                                    .focusable(false)
+                                    .disabled(model.isProcessing)
+                                Spacer()
+                                Button("删除", role: .destructive) { model.deleteHistory(record) }
+                                    .focusable(false)
+                                    .disabled(model.isProcessing)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                        if record.id != model.processingHistory.prefix(8).last?.id {
+                            Divider()
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func historyStatusColor(_ status: ProcessingHistoryStatus) -> Color {
+        switch status {
+        case .succeeded: return .green
+        case .partiallySucceeded: return .orange
+        case .failed: return .red
+        case .cancelled: return .secondary
+        }
+    }
+
+    private func historyFileStatus(_ record: ProcessingHistoryRecord) -> String {
+        let inputCount = record.inputPaths.filter { FileManager.default.fileExists(atPath: $0) }.count
+        let outputCount = record.outputPaths.filter { FileManager.default.fileExists(atPath: $0) }.count
+        return "文件可用：输入 \(inputCount)/\(record.inputPaths.count)，输出 \(outputCount)/\(record.outputPaths.count)"
     }
 
     @ViewBuilder
@@ -2800,10 +3119,17 @@ struct ContentView: View {
             HStack {
                 if !model.resultURLs.isEmpty {
                     Button("在 Finder 中显示结果（\(model.resultURLs.count)）", action: model.revealResults)
+                        .focusable(false)
                 }
                 Spacer()
+                if model.isProcessing {
+                    Button("取消处理", role: .destructive, action: model.cancelCurrentProcessing)
+                        .focusable(false)
+                        .disabled(model.isCancellationRequested)
+                }
                 Button(model.actionTitle, action: model.startSelectedTool)
                     .keyboardShortcut(.defaultAction)
+                    .focusable(false)
                     .disabled(!model.canStartSelectedTool)
             }
         }
@@ -3254,7 +3580,76 @@ struct ContentView: View {
                                 TextField("秒", value: $model.coverTime, format: .number.precision(.fractionLength(0 ... 3)))
                                     .frame(width: 100)
                                 Text("秒；超出视频时长时会使用最后可用画面。")
-                                    .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        GridRow {
+                            Text("发布尺寸")
+                            Picker("发布尺寸", selection: $model.coverAspect) {
+                                ForEach(CoverCanvasAspect.allCases) { aspect in
+                                    Text(aspect.rawValue).tag(aspect)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 190)
+                            .focusable(false)
+                        }
+                        GridRow {
+                            Text("背景")
+                            HStack {
+                                Picker("背景", selection: $model.coverBackgroundStyle) {
+                                    ForEach(CoverBackgroundStyle.allCases) { style in
+                                        Text(style.rawValue).tag(style)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 150)
+                                .focusable(false)
+                                if model.coverBackgroundStyle == .color {
+                                    ColorPicker("背景颜色", selection: $model.coverBackgroundColor, supportsOpacity: false)
+                                        .labelsHidden()
+                                        .focusable(false)
+                                }
+                            }
+                        }
+                        GridRow {
+                            Text("标题")
+                            TextField("可选，例如：新品发布", text: $model.coverTitle)
+                                .frame(width: 280)
+                        }
+                        GridRow {
+                            Text("副标题")
+                            TextField("可选，例如：今日 20:00", text: $model.coverSubtitle)
+                                .frame(width: 280)
+                        }
+                        GridRow {
+                            Text("Logo")
+                            HStack(spacing: 8) {
+                                Text(model.coverLogoURL?.lastPathComponent ?? "未添加")
+                                    .lineLimit(1)
+                                    .foregroundStyle(model.coverLogoURL == nil ? .secondary : .primary)
+                                    .frame(width: 185, alignment: .leading)
+                                Button("选择…", action: model.chooseCoverLogo)
+                                    .focusable(false)
+                                if model.coverLogoURL != nil {
+                                    Button("清除") { model.coverLogoURL = nil }
+                                        .focusable(false)
+                                }
+                            }
+                        }
+                        GridRow {
+                            Text("图片水印")
+                            HStack(spacing: 8) {
+                                Text(model.coverImageWatermarkURL?.lastPathComponent ?? "未添加")
+                                    .lineLimit(1)
+                                    .foregroundStyle(model.coverImageWatermarkURL == nil ? .secondary : .primary)
+                                    .frame(width: 185, alignment: .leading)
+                                Button("选择…", action: model.chooseCoverImageWatermark)
+                                    .focusable(false)
+                                if model.coverImageWatermarkURL != nil {
+                                    Button("清除") { model.coverImageWatermarkURL = nil }
+                                        .focusable(false)
+                                }
                             }
                         }
                     } else {
@@ -3296,6 +3691,11 @@ struct ContentView: View {
                         Text(model.thumbnailImageFormat.detail)
                             .foregroundStyle(.secondary)
                     }
+                }
+                if model.thumbnailMode == .cover {
+                    Text("封面会先按发布尺寸创建画布，再以完整画面置中显示。标题与副标题位于底部信息带，Logo 位于右上角，图片水印位于右下角。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         case .watermark:

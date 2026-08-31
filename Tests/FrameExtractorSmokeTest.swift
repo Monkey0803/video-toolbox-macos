@@ -64,6 +64,7 @@ enum SmokeTestError: LocalizedError {
     case privacyMaskNotVisible
     case privacyMaskTimingDidNotApply
     case privacyMaskDidNotPreserveAudio
+    case coverEditorDidNotRender
 
     var errorDescription: String? {
         switch self {
@@ -185,6 +186,8 @@ enum SmokeTestError: LocalizedError {
             return "遮挡区域没有仅在设置的时间段内生效。"
         case .privacyMaskDidNotPreserveAudio:
             return "隐私遮挡导出没有保留原始音频轨道。"
+        case .coverEditorDidNotRender:
+            return "封面编辑器没有按预期渲染标题或图片叠加层。"
         }
     }
 }
@@ -223,6 +226,13 @@ struct FrameExtractorSmokeTest {
                     name: "测试模板",
                     values: ["selectedTool": "抽帧", "interval": "0.5"]
                 )
+                settings.appendProcessingHistory(
+                    toolName: "抽帧",
+                    inputURLs: [rootURL.appendingPathComponent("input.mov")],
+                    outputURLs: [rootURL.appendingPathComponent("output.png")],
+                    failureMessages: [],
+                    values: ["selectedTool": "抽帧", "interval": "0.5"]
+                )
 
                 let restored = AppSettings(defaults: settingsDefaults)
                 let settingsValuesDidPersist = restored.saveLocationBehavior == .fixedFolder &&
@@ -238,10 +248,16 @@ struct FrameExtractorSmokeTest {
                     !restored.preventSleepDuringProcessing &&
                     restored.processingTemplates.count == 1 &&
                     restored.processingTemplates.first?.name == "测试模板" &&
-                    restored.processingTemplates.first?.values == ["selectedTool": "抽帧", "interval": "0.5"]
+                    restored.processingTemplates.first?.values == ["selectedTool": "抽帧", "interval": "0.5"] &&
+                    restored.processingHistory.count == 1 &&
+                    restored.processingHistory.first?.status == .succeeded &&
+                    restored.processingHistory.first?.inputPaths == [rootURL.appendingPathComponent("input.mov").path] &&
+                    restored.processingHistory.first?.outputPaths == [rootURL.appendingPathComponent("output.png").path]
                 restored.deleteProcessingTemplate(id: restored.processingTemplates[0].id)
-                let templateDeletionDidPersist = AppSettings(defaults: settingsDefaults).processingTemplates.isEmpty
-                return settingsValuesDidPersist && templateDeletionDidPersist
+                restored.deleteProcessingHistory(id: restored.processingHistory[0].id)
+                let settingsAfterDeletion = AppSettings(defaults: settingsDefaults)
+                let deletionDidPersist = settingsAfterDeletion.processingTemplates.isEmpty && settingsAfterDeletion.processingHistory.isEmpty
+                return settingsValuesDidPersist && deletionDidPersist
             }
             settingsDefaults.removePersistentDomain(forName: settingsSuiteName)
             guard settingsDidPersist else {
@@ -323,6 +339,32 @@ struct FrameExtractorSmokeTest {
 
             let watermarkImageURL = rootURL.appendingPathComponent("watermark.png")
             try createWatermarkImage(at: watermarkImageURL)
+            let editedCover = try await VideoExporter.exportEditedCoverImage(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: CoverEditConfiguration(
+                    time: 1,
+                    longEdge: 640,
+                    imageFormat: .png,
+                    aspect: .square,
+                    backgroundStyle: .blur,
+                    backgroundColorHex: "000000",
+                    title: "COVER",
+                    subtitle: "SUBTITLE",
+                    logoURL: watermarkImageURL,
+                    imageWatermarkURL: watermarkImageURL
+                )
+            )
+            guard let coverSource = CGImageSourceCreateWithURL(editedCover.outputURL as CFURL, nil),
+                  let coverImage = CGImageSourceCreateImageAtIndex(coverSource, 0, nil),
+                  coverImage.width == 640,
+                  coverImage.height == 640,
+                  containsBrightTextPixel(in: coverImage),
+                  let coverLogoPixel = pixelColor(in: coverImage, x: 580, y: 60),
+                  coverLogoPixel.red > 180,
+                  coverLogoPixel.red > coverLogoPixel.blue + 80 else {
+                throw SmokeTestError.coverEditorDidNotRender
+            }
             let imageWatermarkedVideo = try await VideoExporter.exportWatermarkedVideo(
                 videoURL: videoURL,
                 destinationURL: rootURL,

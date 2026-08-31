@@ -71,10 +71,10 @@ Run the end-to-end smoke test with:
    - Burn standard `.srt` subtitles into the picture.
    - Control font size, position, and opacity.
 
-9. **Cover images and contact sheets**
-   - Extract a cover frame at a specified time.
-   - Generate 1–6 row by 1–6 column contact sheets.
-   - Export PNG, JPEG, HEIC, or TIFF.
+9. **Cover editor and contact sheets**
+   - Create 16:9, 9:16, 1:1, or 4:5 cover images from a selected video time.
+   - Use a solid-color or blurred background, then add a title, subtitle, logo, and image watermark.
+   - Generate 1–6 row by 1–6 column contact sheets; export PNG, JPEG, HEIC, or TIFF.
 
 10. **Text and image watermarks**
     - Add a text watermark or an image watermark with alpha transparency.
@@ -108,10 +108,11 @@ Run the end-to-end smoke test with:
 
 - Add multiple videos and process them in queue order.
 - Drag items to reorder the queue; merge uses this exact order.
-- A failed item does not stop the rest of the queue.
+- A failed item does not stop the rest of the queue. Cancelling stops the remaining queue after the current file finishes.
 - Click **Show Results in Finder** to reveal successful outputs.
 - Built-in templates include Social 1080P, Fast Messaging, High-resolution PNG Frames, Portrait Blur Background, and Slow Motion Fade.
 - Save custom templates for the current tool and its parameters. Template paths for subtitles, image watermarks, BGM, intro, and outro are cleared safely if their source file no longer exists.
+- The latest 100 task records persist locally. Each record stores the tool, source/output files, core settings, time, and success/failure/cancelled status. Missing files are shown clearly, and **Re-export** restores the saved settings while temporarily using automatic numbering to preserve previous output files.
 
 ## Settings
 
@@ -130,4 +131,4 @@ Bundled FFmpeg and LAME components remain under their respective LGPL licenses. 
 
 ## Verification
 
-`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template persistence, metadata inspection, trim/split/merge, intro/outro stitching with silent clips, transform, canvas backgrounds, compression estimation, subtitle burn-in, cover/contact sheet generation, format conversion, text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF export, and multi-format frame extraction.
+`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, trim/split/merge, intro/outro stitching with silent clips, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, format conversion, text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF export, and multi-format frame extraction.

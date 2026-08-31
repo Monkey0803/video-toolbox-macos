@@ -37,6 +37,53 @@ struct ProcessingTemplate: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+enum ProcessingHistoryStatus: String, Codable, Sendable {
+    case succeeded
+    case partiallySucceeded
+    case failed
+    case cancelled
+
+    var displayName: String {
+        switch self {
+        case .succeeded: return "成功"
+        case .partiallySucceeded: return "部分完成"
+        case .failed: return "失败"
+        case .cancelled: return "已取消"
+        }
+    }
+}
+
+struct ProcessingHistoryRecord: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let createdAt: Date
+    let toolName: String
+    let status: ProcessingHistoryStatus
+    let inputPaths: [String]
+    let outputPaths: [String]
+    let failureMessages: [String]
+    let values: [String: String]
+
+    init(
+        id: UUID = UUID(),
+        createdAt: Date = .now,
+        toolName: String,
+        status: ProcessingHistoryStatus,
+        inputPaths: [String],
+        outputPaths: [String],
+        failureMessages: [String],
+        values: [String: String]
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.toolName = toolName
+        self.status = status
+        self.inputPaths = inputPaths
+        self.outputPaths = outputPaths
+        self.failureMessages = failureMessages
+        self.values = values
+    }
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
@@ -54,6 +101,7 @@ final class AppSettings: ObservableObject {
         static let outputCollisionStrategy = "settings.outputCollisionStrategy"
         static let preventSleepDuringProcessing = "settings.preventSleepDuringProcessing"
         static let processingTemplates = "settings.processingTemplates"
+        static let processingHistory = "settings.processingHistory"
     }
 
     private let defaults: UserDefaults
@@ -94,6 +142,9 @@ final class AppSettings: ObservableObject {
     @Published private(set) var processingTemplates: [ProcessingTemplate] {
         didSet { persistProcessingTemplates() }
     }
+    @Published private(set) var processingHistory: [ProcessingHistoryRecord] {
+        didSet { persistProcessingHistory() }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -122,6 +173,7 @@ final class AppSettings: ObservableObject {
         ) ?? .automaticNumbering
         preventSleepDuringProcessing = defaults.object(forKey: Key.preventSleepDuringProcessing) as? Bool ?? true
         processingTemplates = Self.loadProcessingTemplates(from: defaults)
+        processingHistory = Self.loadProcessingHistory(from: defaults)
     }
 
     var fixedDestinationURL: URL? {
@@ -144,6 +196,42 @@ final class AppSettings: ObservableObject {
         processingTemplates.removeAll { $0.id == id }
     }
 
+    func appendProcessingHistory(
+        toolName: String,
+        inputURLs: [URL],
+        outputURLs: [URL],
+        failureMessages: [String],
+        values: [String: String],
+        status: ProcessingHistoryStatus? = nil
+    ) {
+        let resolvedStatus = status ?? {
+            if outputURLs.isEmpty { return .failed }
+            return failureMessages.isEmpty ? .succeeded : .partiallySucceeded
+        }()
+        processingHistory.insert(
+            ProcessingHistoryRecord(
+                toolName: toolName,
+                status: resolvedStatus,
+                inputPaths: inputURLs.map(\.path),
+                outputPaths: outputURLs.map(\.path),
+                failureMessages: failureMessages,
+                values: values
+            ),
+            at: 0
+        )
+        if processingHistory.count > 100 {
+            processingHistory.removeLast(processingHistory.count - 100)
+        }
+    }
+
+    func deleteProcessingHistory(id: UUID) {
+        processingHistory.removeAll { $0.id == id }
+    }
+
+    func clearProcessingHistory() {
+        processingHistory = []
+    }
+
     private static func loadProcessingTemplates(from defaults: UserDefaults) -> [ProcessingTemplate] {
         guard let data = defaults.data(forKey: Key.processingTemplates) else { return [] }
         return (try? JSONDecoder().decode([ProcessingTemplate].self, from: data)) ?? []
@@ -152,5 +240,15 @@ final class AppSettings: ObservableObject {
     private func persistProcessingTemplates() {
         guard let data = try? JSONEncoder().encode(processingTemplates) else { return }
         defaults.set(data, forKey: Key.processingTemplates)
+    }
+
+    private static func loadProcessingHistory(from defaults: UserDefaults) -> [ProcessingHistoryRecord] {
+        guard let data = defaults.data(forKey: Key.processingHistory) else { return [] }
+        return (try? JSONDecoder().decode([ProcessingHistoryRecord].self, from: data)) ?? []
+    }
+
+    private func persistProcessingHistory() {
+        guard let data = try? JSONEncoder().encode(processingHistory) else { return }
+        defaults.set(data, forKey: Key.processingHistory)
     }
 }

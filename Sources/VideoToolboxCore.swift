@@ -380,6 +380,44 @@ struct ContactSheetConfiguration: Sendable {
     let imageFormat: FrameImageFormat
 }
 
+enum CoverCanvasAspect: String, CaseIterable, Identifiable, Sendable {
+    case landscape = "16:9 横屏"
+    case portrait = "9:16 竖屏"
+    case square = "1:1 方形"
+    case fourByFive = "4:5 竖图"
+
+    var id: Self { self }
+
+    var ratio: CGFloat {
+        switch self {
+        case .landscape: return 16 / 9
+        case .portrait: return 9 / 16
+        case .square: return 1
+        case .fourByFive: return 4 / 5
+        }
+    }
+}
+
+enum CoverBackgroundStyle: String, CaseIterable, Identifiable, Sendable {
+    case color = "纯色背景"
+    case blur = "模糊背景"
+
+    var id: Self { self }
+}
+
+struct CoverEditConfiguration: Sendable {
+    let time: Double
+    let longEdge: Int
+    let imageFormat: FrameImageFormat
+    let aspect: CoverCanvasAspect
+    let backgroundStyle: CoverBackgroundStyle
+    let backgroundColorHex: String
+    let title: String
+    let subtitle: String
+    let logoURL: URL?
+    let imageWatermarkURL: URL?
+}
+
 enum VideoPlaybackSpeed: Double, CaseIterable, Identifiable, Sendable {
     case quarter = 0.25
     case half = 0.5
@@ -1459,6 +1497,94 @@ enum VideoExporter {
         return MediaExportResult(outputURL: outputURL)
     }
 
+    static func exportEditedCoverImage(
+        videoURL: URL,
+        destinationURL: URL,
+        configuration: CoverEditConfiguration,
+        collisionStrategy: OutputCollisionStrategy = .automaticNumbering
+    ) async throws -> MediaExportResult {
+        guard configuration.longEdge >= 320,
+              configuration.time.isFinite,
+              configuration.time >= 0,
+              configuration.backgroundColorHex.range(of: "^[0-9A-Fa-f]{6}$", options: .regularExpression) != nil else {
+            throw VideoToolboxError.invalidThumbnailSettings
+        }
+        let asset = AVURLAsset(url: videoURL)
+        let duration = try await asset.load(.duration).seconds
+        guard duration > 0 else { throw VideoToolboxError.invalidThumbnailSettings }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let source = try await image(
+            from: generator,
+            at: CMTime(seconds: min(configuration.time, max(0, duration - 0.001)), preferredTimescale: 600)
+        )
+        let canvasSize = coverCanvasSize(longEdge: configuration.longEdge, aspect: configuration.aspect)
+        guard let context = CGContext(
+            data: nil,
+            width: Int(canvasSize.width),
+            height: Int(canvasSize.height),
+            bitsPerComponent: 8,
+            bytesPerRow: Int(canvasSize.width) * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw VideoToolboxError.invalidThumbnailSettings
+        }
+        let bounds = CGRect(origin: .zero, size: canvasSize)
+        context.interpolationQuality = .high
+        switch configuration.backgroundStyle {
+        case .color:
+            context.setFillColor(coverColor(hex: configuration.backgroundColorHex))
+            context.fill(bounds)
+        case .blur:
+            let blurred = try blurredCoverBackground(from: source)
+            context.draw(blurred, in: aspectFillRect(sourceSize: CGSize(width: blurred.width, height: blurred.height), container: bounds))
+            context.setFillColor(CGColor(gray: 0, alpha: 0.18))
+            context.fill(bounds)
+        }
+        context.draw(source, in: aspectFitRect(sourceSize: CGSize(width: source.width, height: source.height), container: bounds))
+
+        let textBandHeight = canvasSize.height * 0.30
+        context.setFillColor(CGColor(gray: 0, alpha: 0.38))
+        context.fill(CGRect(x: 0, y: 0, width: canvasSize.width, height: textBandHeight))
+        let padding = max(20, canvasSize.width * 0.06)
+        drawCoverText(
+            configuration.title,
+            fontSize: max(24, canvasSize.width * 0.075),
+            color: .white,
+            at: CGPoint(x: padding, y: textBandHeight * 0.56),
+            in: context
+        )
+        drawCoverText(
+            configuration.subtitle,
+            fontSize: max(16, canvasSize.width * 0.038),
+            color: CGColor(gray: 0.92, alpha: 1),
+            at: CGPoint(x: padding, y: textBandHeight * 0.22),
+            in: context
+        )
+        if let logo = loadCoverImage(at: configuration.logoURL) {
+            let rect = overlayRect(for: logo, in: bounds, atTop: true)
+            context.draw(logo, in: rect)
+        }
+        if let watermark = loadCoverImage(at: configuration.imageWatermarkURL) {
+            let rect = overlayRect(for: watermark, in: bounds, atTop: false)
+            context.draw(watermark, in: rect)
+        }
+        guard let finalImage = context.makeImage() else {
+            throw VideoToolboxError.invalidThumbnailSettings
+        }
+        let outputURL = try OutputFileLocator.availableFileURL(
+            baseName: videoURL.deletingPathExtension().lastPathComponent + "_cover_edited",
+            pathExtension: configuration.imageFormat.pathExtension,
+            in: destinationURL,
+            collisionStrategy: collisionStrategy
+        )
+        try writeImage(finalImage, to: outputURL, format: configuration.imageFormat)
+        return MediaExportResult(outputURL: outputURL)
+    }
+
     static func exportContactSheet(
         videoURL: URL,
         destinationURL: URL,
@@ -1940,6 +2066,106 @@ enum VideoExporter {
         guard CGImageDestinationFinalize(destination) else {
             throw VideoToolboxError.cannotWriteImage(format, url)
         }
+    }
+
+    private static func coverCanvasSize(longEdge: Int, aspect: CoverCanvasAspect) -> CGSize {
+        let ratio = aspect.ratio
+        if ratio >= 1 {
+            return CGSize(width: longEdge, height: max(1, Int((CGFloat(longEdge) / ratio).rounded())))
+        }
+        return CGSize(width: max(1, Int((CGFloat(longEdge) * ratio).rounded())), height: longEdge)
+    }
+
+    private static func coverColor(hex: String) -> CGColor {
+        let value = UInt64(hex, radix: 16) ?? 0
+        return CGColor(
+            red: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+
+    private static func aspectFitRect(sourceSize: CGSize, container: CGRect) -> CGRect {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return container }
+        let scale = min(container.width / sourceSize.width, container.height / sourceSize.height)
+        let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+        return CGRect(
+            x: container.midX - size.width / 2,
+            y: container.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private static func aspectFillRect(sourceSize: CGSize, container: CGRect) -> CGRect {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return container }
+        let scale = max(container.width / sourceSize.width, container.height / sourceSize.height)
+        let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+        return CGRect(
+            x: container.midX - size.width / 2,
+            y: container.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private static func blurredCoverBackground(from image: CGImage) throws -> CGImage {
+        let input = CIImage(cgImage: image).clampedToExtent()
+        guard let filter = CIFilter(name: "CIGaussianBlur") else {
+            throw VideoToolboxError.invalidThumbnailSettings
+        }
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(24, forKey: kCIInputRadiusKey)
+        guard let output = filter.outputImage?.cropped(to: CGRect(x: 0, y: 0, width: image.width, height: image.height)),
+              let blurred = CIContext(options: [.cacheIntermediates: false]).createCGImage(output, from: output.extent) else {
+            throw VideoToolboxError.invalidThumbnailSettings
+        }
+        return blurred
+    }
+
+    private static func drawCoverText(
+        _ rawText: String,
+        fontSize: CGFloat,
+        color: CGColor,
+        at point: CGPoint,
+        in context: CGContext
+    ) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [
+                NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
+                NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): color
+            ]
+        )
+        context.saveGState()
+        context.textMatrix = .identity
+        context.textPosition = point
+        CTLineDraw(CTLineCreateWithAttributedString(attributed), context)
+        context.restoreGState()
+    }
+
+    private static func loadCoverImage(at url: URL?) -> CGImage? {
+        guard let url,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private static func overlayRect(for image: CGImage, in bounds: CGRect, atTop: Bool) -> CGRect {
+        let maximumWidth = bounds.width * 0.20
+        let maximumHeight = bounds.height * 0.16
+        let scale = min(maximumWidth / CGFloat(image.width), maximumHeight / CGFloat(image.height), 1)
+        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        let margin = max(12, bounds.width * 0.035)
+        return CGRect(
+            x: bounds.maxX - margin - size.width,
+            y: atTop ? bounds.maxY - margin - size.height : margin,
+            width: size.width,
+            height: size.height
+        )
     }
 
     private static func preferredVideoFileType(for session: AVAssetExportSession) -> AVFileType? {
