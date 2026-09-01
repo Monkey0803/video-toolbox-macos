@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import CoreVideo
 import Foundation
 import ImageIO
@@ -65,6 +66,8 @@ enum SmokeTestError: LocalizedError {
     case privacyMaskTimingDidNotApply
     case privacyMaskDidNotPreserveAudio
     case coverEditorDidNotRender
+    case audioEnhancementValidationFailed
+    case transitionValidationFailed
 
     var errorDescription: String? {
         switch self {
@@ -188,6 +191,10 @@ enum SmokeTestError: LocalizedError {
             return "隐私遮挡导出没有保留原始音频轨道。"
         case .coverEditorDidNotRender:
             return "封面编辑器没有按预期渲染标题或图片叠加层。"
+        case .audioEnhancementValidationFailed:
+            return "移除原声、替换音频或多轨混音的导出结果不符合预期。"
+        case .transitionValidationFailed:
+            return "视频转场的时长、画面混合或音频输出不符合预期。"
         }
     }
 }
@@ -706,6 +713,106 @@ struct FrameExtractorSmokeTest {
                 throw SmokeTestError.expectedTimeAudioAudioTrack
             }
 
+            let toneURL = rootURL.appendingPathComponent("tone.m4a")
+            try createToneAudio(at: toneURL, ffmpegURL: bundledFFmpegURL)
+            let silentResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 1,
+                    reversesVideo: false,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 1,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile,
+                    removeOriginalAudio: true
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let silentMetadata = try await VideoInspector.metadata(for: silentResult.outputURL)
+            guard !silentMetadata.hasAudio else {
+                throw SmokeTestError.audioEnhancementValidationFailed
+            }
+
+            let replacementResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 1,
+                    reversesVideo: false,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 1,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile,
+                    removeOriginalAudio: true,
+                    replacementAudioURL: toneURL,
+                    replacementAudioVolume: 0.8
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let replacementMetadata = try await VideoInspector.metadata(for: replacementResult.outputURL)
+            guard replacementMetadata.hasAudio,
+                  try await audioMeanAmplitude(in: replacementResult.outputURL, start: 0.1, duration: 0.5) > 0.01 else {
+                throw SmokeTestError.audioEnhancementValidationFailed
+            }
+
+            let overlayResult = try await VideoExporter.exportTimeAdjustedVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                configuration: TimeAudioConfiguration(
+                    playbackSpeed: 1,
+                    reversesVideo: false,
+                    freezeFrameTime: nil,
+                    freezeDuration: 0,
+                    originalAudioVolume: 0,
+                    backgroundMusicURL: nil,
+                    backgroundMusicVolume: 0,
+                    loopBackgroundMusic: false,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0,
+                    preset: .smallerFile,
+                    removeOriginalAudio: true,
+                    additionalAudioTracks: [
+                        AudioOverlayTrack(
+                            url: toneURL,
+                            startTime: 1,
+                            trimStartTime: 0,
+                            volume: 0.5,
+                            loops: true,
+                            fadeInDuration: 0.1,
+                            fadeOutDuration: 0.1
+                        ),
+                        AudioOverlayTrack(
+                            url: toneURL,
+                            startTime: 1.5,
+                            trimStartTime: 0.1,
+                            trimEndTime: 0.8,
+                            volume: 0.35,
+                            loops: false
+                        )
+                    ]
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let overlayMetadata = try await VideoInspector.metadata(for: overlayResult.outputURL)
+            let earlyOverlayAmplitude = try await audioMeanAmplitude(in: overlayResult.outputURL, start: 0.1, duration: 0.5)
+            let lateOverlayAmplitude = try await audioMeanAmplitude(in: overlayResult.outputURL, start: 1.2, duration: 0.5)
+            guard overlayMetadata.hasAudio,
+                  earlyOverlayAmplitude < 0.005,
+                  lateOverlayAmplitude > 0.01 else {
+                throw SmokeTestError.audioEnhancementValidationFailed
+            }
+
             let introOutroResult = try await VideoExporter.exportVideoWithIntroOutro(
                 videoURL: videoWithAudioURL,
                 destinationURL: rootURL,
@@ -753,6 +860,47 @@ struct FrameExtractorSmokeTest {
             let mergedMetadata = try await VideoInspector.metadata(for: mergedResult.outputURL)
             guard mergedMetadata.duration > 5.5, mergedMetadata.duration < 6.5 else {
                 throw SmokeTestError.unexpectedMergedDuration(mergedMetadata.duration)
+            }
+
+            let transitionResult = try await VideoExporter.mergeVideos(
+                videoURLs: [videoURL, videoURL],
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                transition: .dissolve,
+                transitionDuration: 0.5,
+                ffmpegURL: bundledFFmpegURL
+            )
+            let transitionMetadata = try await VideoInspector.metadata(for: transitionResult.outputURL)
+            let transitionFrame = try await videoFrame(from: transitionResult.outputURL, at: 2.75)
+            guard transitionMetadata.hasAudio,
+                  transitionMetadata.duration > 5.2,
+                  transitionMetadata.duration < 5.8,
+                  let transitionPixel = pixelColor(in: transitionFrame, x: 320, y: 180),
+                  transitionPixel.red > 80,
+                  transitionPixel.green > 100,
+                  transitionPixel.blue > 70,
+                  transitionPixel.red < 220,
+                  transitionPixel.blue < 210 else {
+                throw SmokeTestError.transitionValidationFailed
+            }
+
+            let introOutroTransitionResult = try await VideoExporter.exportVideoWithIntroOutro(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                configuration: IntroOutroConfiguration(
+                    introVideoURL: videoURL,
+                    outroVideoURL: videoURL,
+                    preset: .smallerFile,
+                    transition: .fade,
+                    transitionDuration: 0.5
+                ),
+                ffmpegURL: bundledFFmpegURL
+            )
+            let introOutroTransitionMetadata = try await VideoInspector.metadata(for: introOutroTransitionResult.outputURL)
+            guard introOutroTransitionMetadata.hasAudio,
+                  introOutroTransitionMetadata.duration > 7.7,
+                  introOutroTransitionMetadata.duration < 8.3 else {
+                throw SmokeTestError.transitionValidationFailed
             }
 
             let adjustedResult = try await VideoExporter.exportTransformedVideo(
@@ -1099,7 +1247,7 @@ struct FrameExtractorSmokeTest {
                 }
             }
 
-            print("Smoke test passed: settings/template persistence, collision skipping, trim/split/merge, intro/outro with silent clips, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, metadata, format conversion, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF, and multi-format frame extraction")
+            print("Smoke test passed: settings/template persistence, collision skipping, trim/split/merge with transitions, intro/outro with silent clips and transitions, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, metadata, format conversion, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, audio removal/replacement/multi-track mixing, GIF, and multi-format frame extraction")
         } catch {
             fputs("Smoke test failed: \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -1223,6 +1371,73 @@ struct FrameExtractorSmokeTest {
         guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: outputURL.path) else {
             throw SmokeTestError.speechSynthesisFailed
         }
+    }
+
+    private static func createToneAudio(at outputURL: URL, ffmpegURL: URL) throws {
+        let process = Process()
+        process.executableURL = ffmpegURL
+        process.arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1",
+            "-c:a", "aac", "-b:a", "128k", outputURL.path
+        ]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw SmokeTestError.speechSynthesisFailed
+        }
+    }
+
+    private static func audioMeanAmplitude(in videoURL: URL, start: Double, duration: Double) async throws -> Double {
+        let asset = AVURLAsset(url: videoURL)
+        guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else {
+            return 0
+        }
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 48_000),
+            duration: CMTime(seconds: duration, preferredTimescale: 48_000)
+        )
+        let output = AVAssetReaderTrackOutput(
+            track: audioTrack,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsBigEndianKey: false
+            ]
+        )
+        guard reader.canAdd(output) else { return 0 }
+        reader.add(output)
+        guard reader.startReading() else { return 0 }
+
+        var total = 0.0
+        var sampleCount = 0
+        while let sampleBuffer = output.copyNextSampleBuffer(),
+              let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
+            var dataLength = 0
+            var dataPointer: UnsafeMutablePointer<Int8>?
+            guard CMBlockBufferGetDataPointer(
+                dataBuffer,
+                atOffset: 0,
+                lengthAtOffsetOut: nil,
+                totalLengthOut: &dataLength,
+                dataPointerOut: &dataPointer
+            ) == kCMBlockBufferNoErr,
+            let dataPointer else {
+                continue
+            }
+            let samples = dataPointer.withMemoryRebound(to: Float.self, capacity: dataLength / MemoryLayout<Float>.stride) {
+                UnsafeBufferPointer(start: $0, count: dataLength / MemoryLayout<Float>.stride)
+            }
+            for sample in samples {
+                total += Double(abs(sample))
+            }
+            sampleCount += samples.count
+        }
+        return sampleCount > 0 ? total / Double(sampleCount) : 0
     }
 
     private static func createWatermarkImage(at outputURL: URL) throws {

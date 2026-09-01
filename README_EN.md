@@ -49,6 +49,8 @@ Run the end-to-end smoke test with:
 3. **Split and merge**
    - Split each queued video into fixed-duration clips.
    - Merge two or more queued videos in drag-and-drop queue order.
+   - Choose no transition, fade, or dissolve; set its duration and preview the resulting total duration.
+   - Mixed resolutions, frame rates, and audio layouts are normalized automatically. Silent clips receive silence for a synchronized output.
 
 4. **Video transform**
    - Crop to 16:9, 9:16, 1:1, 4:3, or a custom aspect ratio.
@@ -92,12 +94,14 @@ Run the end-to-end smoke test with:
     - Export at 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, or 2× speed.
     - Reverse video and its original audio together.
     - Freeze a frame at a point on the processed timeline; silence is inserted in the original track to keep audio and video in sync.
-    - Mix original audio and optional background music, control their volumes independently, loop BGM, and apply audio fade-in/fade-out.
+   - Remove the original audio, or replace it with a local audio file.
+   - Mix BGM and multiple independent audio overlays. Each overlay can have its own start time, trim range, volume, loop, fade-in, and fade-out.
 
 14. **Intro and outro**
     - Add an optional intro and/or outro clip to every queued video.
     - Different resolutions are scaled proportionally and padded to the main video's dimensions.
-    - Silent intro/outro clips receive a silent audio track so the final output remains synchronized.
+   - Silent intro/outro clips receive a silent audio track so the final output remains synchronized.
+   - Apply the same no-transition, fade, or dissolve choices at each intro/main/outro join.
 
 15. **Privacy masking**
     - Draw, move, and resize multiple regions directly on the preview, or enter normalized X/Y/width/height coordinates.
@@ -131,4 +135,4 @@ Bundled FFmpeg and LAME components remain under their respective LGPL licenses. 
 
 ## Verification
 
-`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, trim/split/merge, intro/outro stitching with silent clips, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, format conversion, text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze/BGM/fade processing, GIF export, and multi-format frame extraction.
+`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, trim/split/merge, transition mixed frames and duration, intro/outro stitching with silent clips and transitions, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, format conversion, text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, original-audio removal, replacement audio, delayed multi-track mixing, GIF export, and multi-format frame extraction.

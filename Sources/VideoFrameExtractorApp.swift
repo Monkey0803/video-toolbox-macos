@@ -538,6 +538,7 @@ final class VideoToolboxViewModel: ObservableObject {
     private var processingActivity: NSObjectProtocol?
     private var draggingQueueID: String?
     private var historyReexportPreviousCollisionStrategy: OutputCollisionStrategy?
+    private var mergeDurationRequestID = UUID()
 
     @Published private(set) var queue: [QueuedVideo] = []
     @Published private(set) var selectedQueueID: String?
@@ -551,6 +552,8 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published var conversionFormat: VideoOutputFormat = .mp4
     @Published var splitMergeMode: SplitMergeMode = .split
     @Published var splitDuration = 60.0
+    @Published var mergeTransition: VideoTransition = .none
+    @Published var mergeTransitionDuration = 0.5
     @Published var transformCropAspect: VideoCropAspect = .original
     @Published var transformCustomAspectWidth = 16
     @Published var transformCustomAspectHeight = 9
@@ -600,13 +603,22 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published var timeAudioFreezeTime = 0.0
     @Published var timeAudioFreezeDuration = 1.0
     @Published var originalAudioVolume = 1.0
+    @Published var removeOriginalAudio = false
+    @Published var replacementAudioURL: URL?
+    @Published var replacementAudioVolume = 1.0
     @Published var backgroundMusicURL: URL?
     @Published var backgroundMusicVolume = 0.35
     @Published var loopBackgroundMusic = true
+    @Published var backgroundMusicStartTime = 0.0
+    @Published var backgroundMusicTrimStartTime = 0.0
+    @Published var backgroundMusicTrimEndTime: Double?
+    @Published var additionalAudioTracks: [AudioOverlayTrack] = []
     @Published var audioFadeInDuration = 0.0
     @Published var audioFadeOutDuration = 0.0
     @Published var introVideoURL: URL?
     @Published var outroVideoURL: URL?
+    @Published var introOutroTransition: VideoTransition = .none
+    @Published var introOutroTransitionDuration = 0.5
     @Published var privacyRegions: [PrivacyMaskRegion] = [PrivacyMaskRegion()]
     @Published var selectedPrivacyMaskID: UUID?
     @Published private(set) var metadata: VideoMetadata?
@@ -621,6 +633,7 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published private(set) var isError = false
     @Published private(set) var resultURLs: [URL] = []
     @Published private(set) var failureMessages: [String] = []
+    @Published private(set) var mergeEstimatedDuration: Double?
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -677,6 +690,35 @@ final class VideoToolboxViewModel: ObservableObject {
 
     var queueCountDescription: String {
         "\(queue.count) 个视频"
+    }
+
+    func refreshMergeEstimatedDuration() {
+        let videoURLs = queue.map(\.url)
+        let transition = mergeTransition
+        let transitionDuration = mergeTransitionDuration
+        let requestID = UUID()
+        mergeDurationRequestID = requestID
+        guard videoURLs.count >= 2,
+              transition == .none || (transitionDuration.isFinite && transitionDuration > 0) else {
+            mergeEstimatedDuration = nil
+            return
+        }
+        Task { [weak self] in
+            var durations: [Double] = []
+            for videoURL in videoURLs {
+                guard let metadata = try? await VideoInspector.metadata(for: videoURL),
+                      metadata.duration.isFinite,
+                      metadata.duration > 0 else {
+                    guard self?.mergeDurationRequestID == requestID else { return }
+                    self?.mergeEstimatedDuration = nil
+                    return
+                }
+                durations.append(metadata.duration)
+            }
+            guard self?.mergeDurationRequestID == requestID else { return }
+            let overlap = transition == .none ? 0 : Double(durations.count - 1) * transitionDuration
+            self?.mergeEstimatedDuration = max(0, durations.reduce(0, +) - overlap)
+        }
     }
 
     var canStartSelectedTool: Bool {
@@ -827,6 +869,12 @@ final class VideoToolboxViewModel: ObservableObject {
         if let rawValue = values["splitMergeMode"], let value = SplitMergeMode(rawValue: rawValue) {
             splitMergeMode = value
         }
+        if let rawValue = values["mergeTransition"], let value = VideoTransition(rawValue: rawValue) {
+            mergeTransition = value
+        }
+        if let rawValue = values["introOutroTransition"], let value = VideoTransition(rawValue: rawValue) {
+            introOutroTransition = value
+        }
         if let rawValue = values["transformCropAspect"], let value = VideoCropAspect(rawValue: rawValue) {
             transformCropAspect = value
         }
@@ -873,6 +921,7 @@ final class VideoToolboxViewModel: ObservableObject {
            let value = VideoPlaybackSpeed(rawValue: rawSpeed) {
             timeAudioSpeed = value
         }
+        removeOriginalAudio = templateBool(values["removeOriginalAudio"], or: removeOriginalAudio)
         if let rawValue = values["privacyRegions"],
            let data = rawValue.data(using: .utf8),
            let regions = try? JSONDecoder().decode([PrivacyMaskRegion].self, from: data),
@@ -884,6 +933,8 @@ final class VideoToolboxViewModel: ObservableObject {
         interval = templateDouble(values["interval"], or: interval)
         customLongEdge = templateInt(values["customLongEdge"], or: customLongEdge)
         splitDuration = templateDouble(values["splitDuration"], or: splitDuration)
+        mergeTransitionDuration = templateDouble(values["mergeTransitionDuration"], or: mergeTransitionDuration)
+        introOutroTransitionDuration = templateDouble(values["introOutroTransitionDuration"], or: introOutroTransitionDuration)
         transformCustomAspectWidth = templateInt(values["transformCustomAspectWidth"], or: transformCustomAspectWidth)
         transformCustomAspectHeight = templateInt(values["transformCustomAspectHeight"], or: transformCustomAspectHeight)
         transformCustomLongEdge = templateInt(values["transformCustomLongEdge"], or: transformCustomLongEdge)
@@ -905,6 +956,14 @@ final class VideoToolboxViewModel: ObservableObject {
         timeAudioFreezeDuration = templateDouble(values["timeAudioFreezeDuration"], or: timeAudioFreezeDuration)
         originalAudioVolume = templateDouble(values["originalAudioVolume"], or: originalAudioVolume)
         backgroundMusicVolume = templateDouble(values["backgroundMusicVolume"], or: backgroundMusicVolume)
+        replacementAudioVolume = templateDouble(values["replacementAudioVolume"], or: replacementAudioVolume)
+        backgroundMusicStartTime = templateDouble(values["backgroundMusicStartTime"], or: backgroundMusicStartTime)
+        backgroundMusicTrimStartTime = templateDouble(values["backgroundMusicTrimStartTime"], or: backgroundMusicTrimStartTime)
+        if let rawValue = values["backgroundMusicTrimEndTime"], !rawValue.isEmpty {
+            backgroundMusicTrimEndTime = templateDouble(rawValue, or: backgroundMusicTrimEndTime ?? 0)
+        } else if values["backgroundMusicTrimEndTime"] != nil {
+            backgroundMusicTrimEndTime = nil
+        }
         audioFadeInDuration = templateDouble(values["audioFadeInDuration"], or: audioFadeInDuration)
         audioFadeOutDuration = templateDouble(values["audioFadeOutDuration"], or: audioFadeOutDuration)
         transformHorizontalFlip = templateBool(values["transformHorizontalFlip"], or: transformHorizontalFlip)
@@ -929,6 +988,16 @@ final class VideoToolboxViewModel: ObservableObject {
             backgroundMusicURL = !path.isEmpty && FileManager.default.fileExists(atPath: path)
                 ? URL(fileURLWithPath: path)
                 : nil
+        }
+        if let path = values["replacementAudioPath"] {
+            replacementAudioURL = !path.isEmpty && FileManager.default.fileExists(atPath: path)
+                ? URL(fileURLWithPath: path)
+                : nil
+        }
+        if let rawValue = values["additionalAudioTracks"],
+           let data = rawValue.data(using: .utf8),
+           let tracks = try? JSONDecoder().decode([AudioOverlayTrack].self, from: data) {
+            additionalAudioTracks = tracks.filter { FileManager.default.fileExists(atPath: $0.url.path) }
         }
         if let path = values["introVideoPath"] {
             introVideoURL = !path.isEmpty && FileManager.default.fileExists(atPath: path)
@@ -959,6 +1028,7 @@ final class VideoToolboxViewModel: ObservableObject {
                 : nil
         }
 
+        refreshMergeEstimatedDuration()
         statusMessage = "已套用处理模板：\(template.name)"
         isError = false
     }
@@ -1027,6 +1097,8 @@ final class VideoToolboxViewModel: ObservableObject {
             "conversionFormat": conversionFormat.rawValue,
             "splitMergeMode": splitMergeMode.rawValue,
             "splitDuration": String(splitDuration),
+            "mergeTransition": mergeTransition.rawValue,
+            "mergeTransitionDuration": String(mergeTransitionDuration),
             "transformCropAspect": transformCropAspect.rawValue,
             "transformCustomAspectWidth": String(transformCustomAspectWidth),
             "transformCustomAspectHeight": String(transformCustomAspectHeight),
@@ -1076,19 +1148,36 @@ final class VideoToolboxViewModel: ObservableObject {
             "timeAudioFreezeTime": String(timeAudioFreezeTime),
             "timeAudioFreezeDuration": String(timeAudioFreezeDuration),
             "originalAudioVolume": String(originalAudioVolume),
+            "removeOriginalAudio": String(removeOriginalAudio),
+            "replacementAudioPath": replacementAudioURL?.path ?? "",
+            "replacementAudioVolume": String(replacementAudioVolume),
             "backgroundMusicPath": backgroundMusicURL?.path ?? "",
             "backgroundMusicVolume": String(backgroundMusicVolume),
             "loopBackgroundMusic": String(loopBackgroundMusic),
+            "backgroundMusicStartTime": String(backgroundMusicStartTime),
+            "backgroundMusicTrimStartTime": String(backgroundMusicTrimStartTime),
+            "backgroundMusicTrimEndTime": backgroundMusicTrimEndTime.map { String($0) } ?? "",
+            "additionalAudioTracks": additionalAudioTracksTemplateValue,
             "audioFadeInDuration": String(audioFadeInDuration),
             "audioFadeOutDuration": String(audioFadeOutDuration),
             "introVideoPath": introVideoURL?.path ?? "",
             "outroVideoPath": outroVideoURL?.path ?? "",
+            "introOutroTransition": introOutroTransition.rawValue,
+            "introOutroTransitionDuration": String(introOutroTransitionDuration),
             "privacyRegions": privacyRegionsTemplateValue
         ]
     }
 
     private var privacyRegionsTemplateValue: String {
         guard let data = try? JSONEncoder().encode(privacyRegions),
+              let rawValue = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return rawValue
+    }
+
+    private var additionalAudioTracksTemplateValue: String {
+        guard let data = try? JSONEncoder().encode(additionalAudioTracks),
               let rawValue = String(data: data, encoding: .utf8) else {
             return "[]"
         }
@@ -1161,6 +1250,7 @@ final class VideoToolboxViewModel: ObservableObject {
             return
         }
         queue.append(contentsOf: additions)
+        refreshMergeEstimatedDuration()
         resultURLs = []
         failureMessages = []
         statusMessage = "已加入 \(additions.count) 个视频，队列共 \(queue.count) 个。"
@@ -1186,6 +1276,7 @@ final class VideoToolboxViewModel: ObservableObject {
         let item = queue.remove(at: sourceIndex)
         let insertionIndex = sourceIndex < targetIndex ? targetIndex - 1 : targetIndex
         queue.insert(item, at: insertionIndex)
+        refreshMergeEstimatedDuration()
     }
 
     func moveDraggingQueueItemToEnd() {
@@ -1196,6 +1287,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
         let item = queue.remove(at: sourceIndex)
         queue.append(item)
+        refreshMergeEstimatedDuration()
     }
 
     func finishQueueDrag() {
@@ -1220,6 +1312,7 @@ final class VideoToolboxViewModel: ObservableObject {
         guard let selectedQueueID, !isProcessing else { return }
         guard let index = queue.firstIndex(where: { $0.id == selectedQueueID }) else { return }
         queue.remove(at: index)
+        refreshMergeEstimatedDuration()
         resultURLs = []
         failureMessages = []
         metadata = nil
@@ -1235,6 +1328,7 @@ final class VideoToolboxViewModel: ObservableObject {
     func clearQueue() {
         guard !isProcessing else { return }
         queue = []
+        refreshMergeEstimatedDuration()
         selectedQueueID = nil
         metadata = nil
         isInspecting = false
@@ -1307,6 +1401,49 @@ final class VideoToolboxViewModel: ObservableObject {
         backgroundMusicURL = url
         statusMessage = "已选择背景音乐：\(url.lastPathComponent)"
         isError = false
+    }
+
+    func chooseReplacementAudio() {
+        chooseAudio(title: "选择替换原声的音频") { [weak self] url in
+            self?.replacementAudioURL = url
+            self?.removeOriginalAudio = true
+            self?.statusMessage = "已选择替换音频：\(url.lastPathComponent)"
+            self?.isError = false
+        }
+    }
+
+    func addAdditionalAudioTracks() {
+        let panel = NSOpenPanel()
+        panel.title = "添加混音音频轨道"
+        panel.message = "可一次选择多个本地音频文件。"
+        panel.allowedContentTypes = [.audio]
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let existing = Set(additionalAudioTracks.map(\.url))
+        let tracks = panel.urls
+            .filter { !existing.contains($0) }
+            .map { AudioOverlayTrack(url: $0) }
+        guard !tracks.isEmpty else { return }
+        additionalAudioTracks.append(contentsOf: tracks)
+        statusMessage = "已添加 \(tracks.count) 条混音音频。"
+        isError = false
+    }
+
+    func removeAdditionalAudioTrack(id: UUID) {
+        additionalAudioTracks.removeAll { $0.id == id }
+    }
+
+    private func chooseAudio(title: String, completion: (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.allowedContentTypes = [.audio]
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        completion(url)
     }
 
     func chooseIntroVideo() {
@@ -1636,11 +1773,17 @@ final class VideoToolboxViewModel: ObservableObject {
     private func splitOrMergeVideos(videos: [URL], destinationURL: URL) {
         let mode = splitMergeMode
         let preset = exportPreset
+        let transition = mergeTransition
+        let transitionDuration = mergeTransitionDuration
         let collisionStrategy = settings.outputCollisionStrategy
 
         if mode == .merge {
             guard videos.count >= 2 else {
                 showError("合并视频至少需要添加两个视频。")
+                return
+            }
+            guard transition == .none || (transitionDuration.isFinite && transitionDuration > 0) else {
+                showError("转场时长必须大于 0 秒。")
                 return
             }
             beginProcessing(message: "准备合并队列中的视频…", videoCount: 1)
@@ -1654,6 +1797,8 @@ final class VideoToolboxViewModel: ObservableObject {
                             videoURLs: videos,
                             destinationURL: destinationURL,
                             preset: preset,
+                            transition: transition,
+                            transitionDuration: transitionDuration,
                             collisionStrategy: collisionStrategy
                         )
                         return BatchOutcome(
@@ -2133,7 +2278,10 @@ final class VideoToolboxViewModel: ObservableObject {
             return
         }
         guard (0 ... 2).contains(originalAudioVolume),
+              (0 ... 2).contains(replacementAudioVolume),
               (0 ... 2).contains(backgroundMusicVolume),
+              backgroundMusicStartTime >= 0,
+              backgroundMusicTrimStartTime >= 0,
               audioFadeInDuration >= 0,
               audioFadeOutDuration >= 0 else {
             showError("原声和 BGM 音量必须在 0% 到 200% 之间，淡入淡出时长不能小于 0。")
@@ -2149,9 +2297,16 @@ final class VideoToolboxViewModel: ObservableObject {
             backgroundMusicURL: backgroundMusicURL,
             backgroundMusicVolume: backgroundMusicVolume,
             loopBackgroundMusic: loopBackgroundMusic,
+            backgroundMusicStartTime: backgroundMusicStartTime,
+            backgroundMusicTrimStartTime: backgroundMusicTrimStartTime,
+            backgroundMusicTrimEndTime: backgroundMusicTrimEndTime,
             fadeInDuration: audioFadeInDuration,
             fadeOutDuration: audioFadeOutDuration,
-            preset: exportPreset
+            preset: exportPreset,
+            removeOriginalAudio: removeOriginalAudio,
+            replacementAudioURL: replacementAudioURL,
+            replacementAudioVolume: replacementAudioVolume,
+            additionalAudioTracks: additionalAudioTracks
         )
         let collisionStrategy = settings.outputCollisionStrategy
         beginProcessing(message: "准备批量处理变速与音频…", videoCount: videos.count)
@@ -2193,10 +2348,17 @@ final class VideoToolboxViewModel: ObservableObject {
             showError("请至少选择一个片头或片尾视频。")
             return
         }
+        guard introOutroTransition == .none ||
+                (introOutroTransitionDuration.isFinite && introOutroTransitionDuration > 0) else {
+            showError("转场时长必须大于 0 秒。")
+            return
+        }
         let configuration = IntroOutroConfiguration(
             introVideoURL: introVideoURL,
             outroVideoURL: outroVideoURL,
-            preset: exportPreset
+            preset: exportPreset,
+            transition: introOutroTransition,
+            transitionDuration: introOutroTransitionDuration
         )
         let collisionStrategy = settings.outputCollisionStrategy
         beginProcessing(message: "准备批量添加片头片尾…", videoCount: videos.count)
@@ -2448,6 +2610,98 @@ final class VideoToolboxViewModel: ObservableObject {
     }
 }
 
+private struct AudioOverlayTrackEditor: View {
+    @Binding var track: AudioOverlayTrack
+    let onRemove: () -> Void
+
+    private var hasTrimEnd: Binding<Bool> {
+        Binding(
+            get: { track.trimEndTime != nil },
+            set: { enabled in
+                track.trimEndTime = enabled
+                    ? max(track.trimStartTime + 0.01, track.trimEndTime ?? track.trimStartTime + 30)
+                    : nil
+            }
+        )
+    }
+
+    private var trimEnd: Binding<Double> {
+        Binding(
+            get: { track.trimEndTime ?? track.trimStartTime + 30 },
+            set: { track.trimEndTime = max($0, track.trimStartTime + 0.01) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "music.note")
+                    .foregroundStyle(.secondary)
+                Text(track.url.lastPathComponent)
+                    .lineLimit(1)
+                Spacer()
+                Button("移除", role: .destructive, action: onRemove)
+                    .focusable(false)
+            }
+            .font(.callout)
+
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                GridRow {
+                    Text("开始")
+                    HStack {
+                        TextField("秒", value: $track.startTime, format: .number.precision(.fractionLength(0 ... 3)))
+                            .frame(width: 88)
+                        Text("秒")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                GridRow {
+                    Text("裁剪")
+                    HStack {
+                        Text("从")
+                        TextField("秒", value: $track.trimStartTime, format: .number.precision(.fractionLength(0 ... 3)))
+                            .frame(width: 76)
+                        Text("秒")
+                        Toggle("设置结束", isOn: hasTrimEnd)
+                            .focusable(false)
+                        if track.trimEndTime != nil {
+                            TextField("结束", value: trimEnd, format: .number.precision(.fractionLength(0 ... 3)))
+                                .frame(width: 76)
+                            Text("秒")
+                        }
+                    }
+                }
+                GridRow {
+                    Text("音量")
+                    HStack {
+                        Slider(value: $track.volume, in: 0 ... 2, step: 0.05)
+                            .frame(width: 160)
+                        Text("\(Int((track.volume * 100).rounded()))%")
+                            .monospacedDigit()
+                            .frame(width: 48, alignment: .trailing)
+                        Toggle("循环", isOn: $track.loops)
+                            .focusable(false)
+                    }
+                }
+                GridRow {
+                    Text("淡入 / 淡出")
+                    HStack {
+                        TextField("淡入", value: $track.fadeInDuration, format: .number.precision(.fractionLength(0 ... 3)))
+                            .frame(width: 76)
+                        Text("/ ")
+                        TextField("淡出", value: $track.fadeOutDuration, format: .number.precision(.fractionLength(0 ... 3)))
+                            .frame(width: 76)
+                        Text("秒")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
 @MainActor
 struct ContentView: View {
     @StateObject private var model: VideoToolboxViewModel
@@ -2473,6 +2727,12 @@ struct ContentView: View {
             }
             .onChange(of: model.selectedQueueID) { _ in
                 preview.load(url: model.selectedVideo?.url)
+            }
+            .onChange(of: model.mergeTransition) { _ in
+                model.refreshMergeEstimatedDuration()
+            }
+            .onChange(of: model.mergeTransitionDuration) { _ in
+                model.refreshMergeEstimatedDuration()
             }
             .onAppear {
                 preview.load(url: model.selectedVideo?.url)
@@ -3270,6 +3530,38 @@ struct ContentView: View {
                             Text("按处理队列从上到下的顺序合并；至少需要两个视频。")
                                 .foregroundStyle(.secondary)
                         }
+                        GridRow {
+                            Text("转场效果")
+                            Picker("转场效果", selection: $model.mergeTransition) {
+                                ForEach(VideoTransition.allCases) { transition in
+                                    Text(transition.rawValue).tag(transition)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 220)
+                            .focusable(false)
+                        }
+                        if model.mergeTransition != .none {
+                            GridRow {
+                                Text("转场时长")
+                                HStack {
+                                    TextField("秒", value: $model.mergeTransitionDuration, format: .number.precision(.fractionLength(1 ... 3)))
+                                        .frame(width: 100)
+                                    Text("秒；每一次转场会让总时长减少该时长。")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        GridRow {
+                            Text("预计总时长")
+                            if let duration = model.mergeEstimatedDuration {
+                                Text("\(formattedDuration(duration))（按当前队列与转场设置计算）")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("正在读取队列视频时长…")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     GridRow {
                         Text("导出质量")
@@ -3286,7 +3578,9 @@ struct ContentView: View {
                         Text("提示")
                         Text(model.splitMergeMode == .split
                             ? "分割时会重新编码，以确保每段均可独立播放。"
-                            : "合并时会统一重新编码，提升不同来源视频的兼容性。")
+                            : model.mergeTransition == .none
+                                ? "合并时会统一重新编码，提升不同来源视频的兼容性。"
+                                : "会自动统一画布、帧率和音频格式；没有音频的片段会补静音。")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -3897,6 +4191,11 @@ struct ContentView: View {
                         }
                     }
                     GridRow {
+                        Text("原声音轨")
+                        Toggle("移除原声（输出不保留原声音轨）", isOn: $model.removeOriginalAudio)
+                            .focusable(false)
+                    }
+                    GridRow {
                         Text("原声音量")
                         HStack {
                             Slider(value: $model.originalAudioVolume, in: 0 ... 2, step: 0.05)
@@ -3904,6 +4203,36 @@ struct ContentView: View {
                             Text("\(Int((model.originalAudioVolume * 100).rounded()))%")
                                 .monospacedDigit()
                                 .frame(width: 48, alignment: .trailing)
+                        }
+                        .disabled(model.removeOriginalAudio)
+                    }
+                    GridRow {
+                        Text("替换原声")
+                        HStack(spacing: 8) {
+                            Text(model.replacementAudioURL?.lastPathComponent ?? "未选择")
+                                .lineLimit(1)
+                                .foregroundStyle(model.replacementAudioURL == nil ? .secondary : .primary)
+                                .frame(maxWidth: 260, alignment: .leading)
+                            Button("选择音频…", action: model.chooseReplacementAudio)
+                                .focusable(false)
+                            if model.replacementAudioURL != nil {
+                                Button("清除") {
+                                    model.replacementAudioURL = nil
+                                }
+                                .focusable(false)
+                            }
+                        }
+                    }
+                    if model.replacementAudioURL != nil {
+                        GridRow {
+                            Text("替换音量")
+                            HStack {
+                                Slider(value: $model.replacementAudioVolume, in: 0 ... 2, step: 0.05)
+                                    .frame(width: 220)
+                                Text("\(Int((model.replacementAudioVolume * 100).rounded()))%")
+                                    .monospacedDigit()
+                                    .frame(width: 48, alignment: .trailing)
+                            }
                         }
                     }
                     GridRow {
@@ -3941,6 +4270,41 @@ struct ContentView: View {
                             Toggle("循环到视频结束", isOn: $model.loopBackgroundMusic)
                                 .focusable(false)
                         }
+                        GridRow {
+                            Text("BGM 开始")
+                            HStack {
+                                TextField("秒", value: $model.backgroundMusicStartTime, format: .number.precision(.fractionLength(0 ... 3)))
+                                    .frame(width: 100)
+                                Text("秒后开始播放")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        GridRow {
+                            Text("BGM 裁剪")
+                            HStack {
+                                Text("从")
+                                TextField("秒", value: $model.backgroundMusicTrimStartTime, format: .number.precision(.fractionLength(0 ... 3)))
+                                    .frame(width: 85)
+                                Text("秒开始")
+                                Toggle("设置结束", isOn: Binding(
+                                    get: { model.backgroundMusicTrimEndTime != nil },
+                                    set: { enabled in
+                                        model.backgroundMusicTrimEndTime = enabled
+                                            ? max(model.backgroundMusicTrimStartTime + 0.01, model.backgroundMusicTrimEndTime ?? model.backgroundMusicTrimStartTime + 30)
+                                            : nil
+                                    }
+                                ))
+                                .focusable(false)
+                                if model.backgroundMusicTrimEndTime != nil {
+                                    TextField("结束", value: Binding(
+                                        get: { model.backgroundMusicTrimEndTime ?? 0 },
+                                        set: { model.backgroundMusicTrimEndTime = max($0, model.backgroundMusicTrimStartTime + 0.01) }
+                                    ), format: .number.precision(.fractionLength(0 ... 3)))
+                                    .frame(width: 85)
+                                    Text("秒")
+                                }
+                            }
+                        }
                     }
                     GridRow {
                         Text("音频淡入")
@@ -3972,7 +4336,24 @@ struct ContentView: View {
                         .focusable(false)
                     }
                 }
-                Text("倒放会同步倒放原声；BGM 保持正向播放。可只调整原声、只添加 BGM，或二者混音后再淡入淡出。")
+                GroupBox("附加混音轨道") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("为当前视频添加额外音频，可单独设置开始、裁剪、循环、音量和淡入淡出。")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("添加音频…", action: model.addAdditionalAudioTracks)
+                                .focusable(false)
+                        }
+                        ForEach($model.additionalAudioTracks) { $track in
+                            AudioOverlayTrackEditor(track: $track) {
+                                model.removeAdditionalAudioTrack(id: track.id)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                Text("替换原声会自动移除原声；倒放只影响未移除的原声，BGM 和附加轨道保持正向播放。")
                     .foregroundStyle(.secondary)
             }
         case .introOutro:
@@ -4013,6 +4394,28 @@ struct ContentView: View {
                                     model.outroVideoURL = nil
                                 }
                                 .focusable(false)
+                            }
+                        }
+                    }
+                    GridRow {
+                        Text("转场效果")
+                        Picker("转场效果", selection: $model.introOutroTransition) {
+                            ForEach(VideoTransition.allCases) { transition in
+                                Text(transition.rawValue).tag(transition)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                        .focusable(false)
+                    }
+                    if model.introOutroTransition != .none {
+                        GridRow {
+                            Text("转场时长")
+                            HStack {
+                                TextField("秒", value: $model.introOutroTransitionDuration, format: .number.precision(.fractionLength(1 ... 3)))
+                                    .frame(width: 100)
+                                Text("秒；片头/主视频/片尾的每个衔接处都会应用。")
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }

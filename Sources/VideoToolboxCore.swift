@@ -453,15 +453,128 @@ struct TimeAudioConfiguration: Sendable {
     let backgroundMusicURL: URL?
     let backgroundMusicVolume: Double
     let loopBackgroundMusic: Bool
+    let backgroundMusicStartTime: Double
+    let backgroundMusicTrimStartTime: Double
+    let backgroundMusicTrimEndTime: Double?
     let fadeInDuration: Double
     let fadeOutDuration: Double
     let preset: VideoExportPreset
+    let removeOriginalAudio: Bool
+    let replacementAudioURL: URL?
+    let replacementAudioVolume: Double
+    let additionalAudioTracks: [AudioOverlayTrack]
+
+    init(
+        playbackSpeed: Double,
+        reversesVideo: Bool,
+        freezeFrameTime: Double?,
+        freezeDuration: Double,
+        originalAudioVolume: Double,
+        backgroundMusicURL: URL?,
+        backgroundMusicVolume: Double,
+        loopBackgroundMusic: Bool,
+        backgroundMusicStartTime: Double = 0,
+        backgroundMusicTrimStartTime: Double = 0,
+        backgroundMusicTrimEndTime: Double? = nil,
+        fadeInDuration: Double,
+        fadeOutDuration: Double,
+        preset: VideoExportPreset,
+        removeOriginalAudio: Bool = false,
+        replacementAudioURL: URL? = nil,
+        replacementAudioVolume: Double = 1,
+        additionalAudioTracks: [AudioOverlayTrack] = []
+    ) {
+        self.playbackSpeed = playbackSpeed
+        self.reversesVideo = reversesVideo
+        self.freezeFrameTime = freezeFrameTime
+        self.freezeDuration = freezeDuration
+        self.originalAudioVolume = originalAudioVolume
+        self.backgroundMusicURL = backgroundMusicURL
+        self.backgroundMusicVolume = backgroundMusicVolume
+        self.loopBackgroundMusic = loopBackgroundMusic
+        self.backgroundMusicStartTime = backgroundMusicStartTime
+        self.backgroundMusicTrimStartTime = backgroundMusicTrimStartTime
+        self.backgroundMusicTrimEndTime = backgroundMusicTrimEndTime
+        self.fadeInDuration = fadeInDuration
+        self.fadeOutDuration = fadeOutDuration
+        self.preset = preset
+        self.removeOriginalAudio = removeOriginalAudio
+        self.replacementAudioURL = replacementAudioURL
+        self.replacementAudioVolume = replacementAudioVolume
+        self.additionalAudioTracks = additionalAudioTracks
+    }
+}
+
+struct AudioOverlayTrack: Identifiable, Codable, Equatable, Sendable {
+    var id: UUID
+    var url: URL
+    var startTime: Double
+    var trimStartTime: Double
+    var trimEndTime: Double?
+    var volume: Double
+    var loops: Bool
+    var fadeInDuration: Double
+    var fadeOutDuration: Double
+
+    init(
+        id: UUID = UUID(),
+        url: URL,
+        startTime: Double = 0,
+        trimStartTime: Double = 0,
+        trimEndTime: Double? = nil,
+        volume: Double = 1,
+        loops: Bool = false,
+        fadeInDuration: Double = 0,
+        fadeOutDuration: Double = 0
+    ) {
+        self.id = id
+        self.url = url
+        self.startTime = startTime
+        self.trimStartTime = trimStartTime
+        self.trimEndTime = trimEndTime
+        self.volume = volume
+        self.loops = loops
+        self.fadeInDuration = fadeInDuration
+        self.fadeOutDuration = fadeOutDuration
+    }
 }
 
 struct IntroOutroConfiguration: Sendable {
     let introVideoURL: URL?
     let outroVideoURL: URL?
     let preset: VideoExportPreset
+    let transition: VideoTransition
+    let transitionDuration: Double
+
+    init(
+        introVideoURL: URL?,
+        outroVideoURL: URL?,
+        preset: VideoExportPreset,
+        transition: VideoTransition = .none,
+        transitionDuration: Double = 0.5
+    ) {
+        self.introVideoURL = introVideoURL
+        self.outroVideoURL = outroVideoURL
+        self.preset = preset
+        self.transition = transition
+        self.transitionDuration = transitionDuration
+    }
+}
+
+enum VideoTransition: String, CaseIterable, Identifiable, Codable, Sendable {
+    case none = "无转场"
+    case fade = "淡入淡出"
+    case dissolve = "叠化"
+
+    var id: Self { self }
+
+    var ffmpegName: String? {
+        switch self {
+        case .none: return nil
+        case .fade: return "fade"
+        case .dissolve: return "dissolve"
+        }
+    }
 }
 
 enum PrivacyMaskStyle: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -963,30 +1076,83 @@ enum VideoExporter {
         videoURLs: [URL],
         destinationURL: URL,
         preset: VideoExportPreset = .highQuality,
+        transition: VideoTransition = .none,
+        transitionDuration: Double = 0.5,
         ffmpegURL: URL? = nil,
         collisionStrategy: OutputCollisionStrategy = .automaticNumbering
     ) async throws -> MediaExportResult {
         guard videoURLs.count >= 2 else { throw VideoToolboxError.mergeRequiresMultipleVideos }
+        var sourceMetadata: [VideoMetadata] = []
+        var outputFrameRate = 30.0
+        for videoURL in videoURLs {
+            let metadata = try await VideoInspector.metadata(for: videoURL)
+            guard metadata.duration.isFinite, metadata.duration > 0 else {
+                throw VideoToolboxError.exportFailed("存在无法读取有效时长的视频，无法合并。")
+            }
+            sourceMetadata.append(metadata)
+            let asset = AVURLAsset(url: videoURL)
+            if let videoTrack = try await asset.loadTracks(withMediaType: .video).first {
+                outputFrameRate = max(outputFrameRate, Double(try await videoTrack.load(.nominalFrameRate)))
+            }
+        }
+        let targetWidth = evenPixel(Int(sourceMetadata[0].pixelSize.width.rounded()))
+        let targetHeight = evenPixel(Int(sourceMetadata[0].pixelSize.height.rounded()))
+        guard targetWidth > 0, targetHeight > 0 else {
+            throw VideoToolboxError.exportFailed("无法读取第一个视频的画面尺寸。")
+        }
+        if transition != .none {
+            guard transitionDuration.isFinite, transitionDuration > 0,
+                  sourceMetadata.allSatisfy({ $0.duration > transitionDuration }) else {
+                throw VideoToolboxError.exportFailed("转场时长必须大于 0 秒，且短于每一段视频。")
+            }
+        }
         let outputURL = try OutputFileLocator.availableFileURL(
             baseName: "merged_video",
             pathExtension: "mp4",
             in: destinationURL,
             collisionStrategy: collisionStrategy
         )
-        let listURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("video-toolbox-concat-\(UUID().uuidString).txt")
-        defer { try? FileManager.default.removeItem(at: listURL) }
-        let list = videoURLs.map { "file '\(ffconcatEscapedPath($0.path))'" }.joined(separator: "\n") + "\n"
-        do {
-            try list.write(to: listURL, atomically: true, encoding: .utf8)
-        } catch {
-            throw VideoToolboxError.exportFailed("无法创建合并任务文件：\(error.localizedDescription)")
+        var filterParts: [String] = []
+        for (index, metadata) in sourceMetadata.enumerated() {
+            let duration = ffmpegTime(metadata.duration)
+            filterParts.append("[\(index):v]scale=\(targetWidth):\(targetHeight):force_original_aspect_ratio=decrease:force_divisible_by=2,pad=\(targetWidth):\(targetHeight):(ow-iw)/2:(oh-ih),setsar=1,fps=\(ffmpegTime(outputFrameRate)),setpts=PTS-STARTPTS[v\(index)]")
+            if metadata.hasAudio {
+                filterParts.append("[\(index):a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=\(duration),asetpts=PTS-STARTPTS[a\(index)]")
+            } else {
+                filterParts.append("anullsrc=r=48000:cl=stereo,atrim=duration=\(duration),asetpts=PTS-STARTPTS[a\(index)]")
+            }
         }
-        var arguments = [
-            "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-            "-f", "concat", "-safe", "0", "-i", listURL.path,
-            "-map", "0:v:0", "-map", "0:a?"
-        ]
+        let videoOutputLabel: String
+        let audioOutputLabel: String
+        if let ffmpegTransition = transition.ffmpegName {
+            var currentVideoLabel = "v0"
+            var currentAudioLabel = "a0"
+            var currentDuration = sourceMetadata[0].duration
+            for index in 1 ..< sourceMetadata.count {
+                let suffix = "merge\(index)"
+                let offset = currentDuration - transitionDuration
+                filterParts.append("[\(currentVideoLabel)][v\(index)]xfade=transition=\(ffmpegTransition):duration=\(ffmpegTime(transitionDuration)):offset=\(ffmpegTime(offset))[v\(suffix)]")
+                filterParts.append("[\(currentAudioLabel)][a\(index)]acrossfade=d=\(ffmpegTime(transitionDuration)):c1=tri:c2=tri[a\(suffix)]")
+                currentVideoLabel = "v\(suffix)"
+                currentAudioLabel = "a\(suffix)"
+                currentDuration += sourceMetadata[index].duration - transitionDuration
+            }
+            videoOutputLabel = currentVideoLabel
+            audioOutputLabel = currentAudioLabel
+        } else {
+            let concatInputs = sourceMetadata.indices.map { "[v\($0)][a\($0)]" }.joined()
+            filterParts.append("\(concatInputs)concat=n=\(sourceMetadata.count):v=1:a=1[vout][aout]")
+            videoOutputLabel = "vout"
+            audioOutputLabel = "aout"
+        }
+        var arguments = ["-hide_banner", "-loglevel", "error", "-nostdin", "-n"]
+        for videoURL in videoURLs {
+            arguments.append(contentsOf: ["-i", videoURL.path])
+        }
+        arguments.append(contentsOf: [
+            "-filter_complex", filterParts.joined(separator: ";"),
+            "-map", "[\(videoOutputLabel)]", "-map", "[\(audioOutputLabel)]"
+        ])
         arguments.append(contentsOf: reencodingArguments(for: preset))
         arguments.append(contentsOf: ["-movflags", "+faststart", outputURL.path])
         try runBundledFFmpeg(
@@ -1040,6 +1206,12 @@ enum VideoExporter {
         guard targetWidth > 0, targetHeight > 0 else {
             throw VideoToolboxError.invalidIntroOutroSettings
         }
+        if configuration.transition != .none {
+            guard configuration.transitionDuration.isFinite, configuration.transitionDuration > 0,
+                  sourceMetadata.allSatisfy({ $0.duration > configuration.transitionDuration }) else {
+                throw VideoToolboxError.invalidIntroOutroSettings
+            }
+        }
 
         let mainAsset = AVURLAsset(url: videoURL)
         guard let mainVideoTrack = try await mainAsset.loadTracks(withMediaType: .video).first else {
@@ -1057,8 +1229,29 @@ enum VideoExporter {
                 filterParts.append("anullsrc=r=48000:cl=stereo,atrim=duration=\(duration),asetpts=PTS-STARTPTS[a\(index)]")
             }
         }
-        let concatInputs = sourceMetadata.indices.map { "[v\($0)][a\($0)]" }.joined()
-        filterParts.append("\(concatInputs)concat=n=\(sourceURLs.count):v=1:a=1[vout][aout]")
+        let videoOutputLabel: String
+        let audioOutputLabel: String
+        if let ffmpegTransition = configuration.transition.ffmpegName {
+            var currentVideoLabel = "v0"
+            var currentAudioLabel = "a0"
+            var currentDuration = sourceMetadata[0].duration
+            for index in 1 ..< sourceMetadata.count {
+                let suffix = "introoutro\(index)"
+                let offset = currentDuration - configuration.transitionDuration
+                filterParts.append("[\(currentVideoLabel)][v\(index)]xfade=transition=\(ffmpegTransition):duration=\(ffmpegTime(configuration.transitionDuration)):offset=\(ffmpegTime(offset))[v\(suffix)]")
+                filterParts.append("[\(currentAudioLabel)][a\(index)]acrossfade=d=\(ffmpegTime(configuration.transitionDuration)):c1=tri:c2=tri[a\(suffix)]")
+                currentVideoLabel = "v\(suffix)"
+                currentAudioLabel = "a\(suffix)"
+                currentDuration += sourceMetadata[index].duration - configuration.transitionDuration
+            }
+            videoOutputLabel = currentVideoLabel
+            audioOutputLabel = currentAudioLabel
+        } else {
+            let concatInputs = sourceMetadata.indices.map { "[v\($0)][a\($0)]" }.joined()
+            filterParts.append("\(concatInputs)concat=n=\(sourceURLs.count):v=1:a=1[vout][aout]")
+            videoOutputLabel = "vout"
+            audioOutputLabel = "aout"
+        }
 
         let outputURL = try OutputFileLocator.availableFileURL(
             baseName: videoURL.deletingPathExtension().lastPathComponent + "_intro_outro",
@@ -1072,8 +1265,8 @@ enum VideoExporter {
         }
         arguments.append(contentsOf: [
             "-filter_complex", filterParts.joined(separator: ";"),
-            "-map", "[vout]",
-            "-map", "[aout]"
+            "-map", "[\(videoOutputLabel)]",
+            "-map", "[\(audioOutputLabel)]"
         ])
         arguments.append(contentsOf: reencodingArguments(for: configuration.preset))
         arguments.append(contentsOf: ["-movflags", "+faststart", outputURL.path])
@@ -1247,6 +1440,9 @@ enum VideoExporter {
               configuration.freezeDuration.isFinite, configuration.freezeDuration >= 0,
               configuration.originalAudioVolume.isFinite, (0 ... 2).contains(configuration.originalAudioVolume),
               configuration.backgroundMusicVolume.isFinite, (0 ... 2).contains(configuration.backgroundMusicVolume),
+              configuration.backgroundMusicStartTime.isFinite, configuration.backgroundMusicStartTime >= 0,
+              configuration.backgroundMusicTrimStartTime.isFinite, configuration.backgroundMusicTrimStartTime >= 0,
+              configuration.replacementAudioVolume.isFinite, (0 ... 2).contains(configuration.replacementAudioVolume),
               configuration.fadeInDuration.isFinite, configuration.fadeInDuration >= 0,
               configuration.fadeOutDuration.isFinite, configuration.fadeOutDuration >= 0 else {
             throw VideoToolboxError.invalidTimeAudioSettings
@@ -1254,6 +1450,21 @@ enum VideoExporter {
         if let backgroundMusicURL = configuration.backgroundMusicURL,
            !FileManager.default.fileExists(atPath: backgroundMusicURL.path) {
             throw VideoToolboxError.invalidTimeAudioSettings
+        }
+        if let replacementAudioURL = configuration.replacementAudioURL,
+           !FileManager.default.fileExists(atPath: replacementAudioURL.path) {
+            throw VideoToolboxError.invalidTimeAudioSettings
+        }
+        for track in configuration.additionalAudioTracks {
+            guard FileManager.default.fileExists(atPath: track.url.path),
+                  track.startTime.isFinite, track.startTime >= 0,
+                  track.trimStartTime.isFinite, track.trimStartTime >= 0,
+                  track.trimEndTime.map({ $0.isFinite && $0 > track.trimStartTime }) ?? true,
+                  track.volume.isFinite, (0 ... 2).contains(track.volume),
+                  track.fadeInDuration.isFinite, track.fadeInDuration >= 0,
+                  track.fadeOutDuration.isFinite, track.fadeOutDuration >= 0 else {
+                throw VideoToolboxError.invalidTimeAudioSettings
+            }
         }
 
         let adjustedDuration = metadata.duration / speed
@@ -1302,7 +1513,7 @@ enum VideoExporter {
         }
 
         var originalAudioLabel: String?
-        if metadata.hasAudio {
+        if metadata.hasAudio && !configuration.removeOriginalAudio {
             let audioPrefix = configuration.reversesVideo ? "[0:a]areverse," : "[0:a]"
             let tempo = atempoFilterChain(for: speed)
             filterParts.append("\(audioPrefix)\(tempo)aformat=sample_rates=48000:channel_layouts=stereo[abase]")
@@ -1319,27 +1530,80 @@ enum VideoExporter {
         }
 
         var arguments = ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", videoURL.path]
-        var backgroundMusicLabel: String?
+        var externalTracks: [AudioOverlayTrack] = configuration.additionalAudioTracks
         if let backgroundMusicURL = configuration.backgroundMusicURL {
-            if configuration.loopBackgroundMusic {
+            externalTracks.insert(
+                AudioOverlayTrack(
+                    url: backgroundMusicURL,
+                    startTime: configuration.backgroundMusicStartTime,
+                    trimStartTime: configuration.backgroundMusicTrimStartTime,
+                    trimEndTime: configuration.backgroundMusicTrimEndTime,
+                    volume: configuration.backgroundMusicVolume,
+                    loops: configuration.loopBackgroundMusic,
+                    fadeInDuration: 0,
+                    fadeOutDuration: 0
+                ),
+                at: 0
+            )
+        }
+        if let replacementAudioURL = configuration.replacementAudioURL {
+            externalTracks.insert(
+                AudioOverlayTrack(
+                    url: replacementAudioURL,
+                    volume: configuration.replacementAudioVolume,
+                    loops: false
+                ),
+                at: 0
+            )
+        }
+
+        var mixLabels = originalAudioLabel.map { [$0] } ?? []
+        if mixLabels.isEmpty, !externalTracks.isEmpty {
+            // amix resets a single delayed input to zero. A silent timeline anchors
+            // the mix so an overlay's requested start time remains audible as silence.
+            filterParts.append("anullsrc=r=48000:cl=stereo,atrim=duration=\(ffmpegTime(finalDuration)),asetpts=PTS-STARTPTS[asilencebase]")
+            mixLabels.append("asilencebase")
+        }
+        for (offset, track) in externalTracks.enumerated() {
+            let inputIndex = offset + 1
+            if track.loops {
                 arguments.append(contentsOf: ["-stream_loop", "-1"])
             }
-            arguments.append(contentsOf: ["-i", backgroundMusicURL.path])
-            filterParts.append("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=\(ffmpegTime(finalDuration)),asetpts=PTS-STARTPTS,volume=\(ffmpegTime(configuration.backgroundMusicVolume))[abgm]")
-            backgroundMusicLabel = "abgm"
+            arguments.append(contentsOf: ["-i", track.url.path])
+            let remainingDuration = max(0.01, finalDuration - track.startTime)
+            var filters = "[\(inputIndex):a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=\(ffmpegTime(track.trimStartTime))"
+            if let trimEndTime = track.trimEndTime {
+                filters += ":end=\(ffmpegTime(trimEndTime))"
+            }
+            filters += ",asetpts=PTS-STARTPTS,volume=\(ffmpegTime(track.volume))"
+            if track.fadeInDuration > 0 {
+                filters += ",afade=t=in:st=0:d=\(ffmpegTime(min(track.fadeInDuration, remainingDuration)))"
+            }
+            if track.fadeOutDuration > 0 {
+                let fadeOutStart = max(0, remainingDuration - track.fadeOutDuration)
+                filters += ",afade=t=out:st=\(ffmpegTime(fadeOutStart)):d=\(ffmpegTime(min(track.fadeOutDuration, remainingDuration)))"
+            }
+            filters += ",apad,atrim=duration=\(ffmpegTime(remainingDuration))[aexternalcontent\(offset)]"
+            filterParts.append(filters)
+            if track.startTime > 0 {
+                filterParts.append("anullsrc=r=48000:cl=stereo,atrim=duration=\(ffmpegTime(track.startTime)),asetpts=PTS-STARTPTS[aexternalsilence\(offset)]")
+                filterParts.append("[aexternalsilence\(offset)][aexternalcontent\(offset)]concat=n=2:v=0:a=1,atrim=duration=\(ffmpegTime(finalDuration))[aexternal\(offset)]")
+            } else {
+                filterParts.append("[aexternalcontent\(offset)]atrim=duration=\(ffmpegTime(finalDuration))[aexternal\(offset)]")
+            }
+            mixLabels.append("aexternal\(offset)")
         }
 
         let mixedAudioLabel: String?
-        switch (originalAudioLabel, backgroundMusicLabel) {
-        case let (.some(original), .some(backgroundMusic)):
-            filterParts.append("[\(original)][\(backgroundMusic)]amix=inputs=2:duration=longest:normalize=0[amixed]")
-            mixedAudioLabel = "amixed"
-        case let (.some(original), .none):
-            mixedAudioLabel = original
-        case let (.none, .some(backgroundMusic)):
-            mixedAudioLabel = backgroundMusic
-        case (.none, .none):
+        switch mixLabels.count {
+        case 0:
             mixedAudioLabel = nil
+        case 1:
+            mixedAudioLabel = mixLabels[0]
+        default:
+            let inputs = mixLabels.map { "[\($0)]" }.joined()
+            filterParts.append("\(inputs)amix=inputs=\(mixLabels.count):duration=longest:normalize=0[amixed]")
+            mixedAudioLabel = "amixed"
         }
 
         let audioOutputLabel: String?
