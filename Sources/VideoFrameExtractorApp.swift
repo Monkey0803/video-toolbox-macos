@@ -586,6 +586,7 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published var contactSheetColumns = 3
     @Published var audioFormat: AudioExportFormat = .m4a
     @Published var exportEntireVideo = true
+    @Published var removeMetadataOnExport = false
     @Published var trimStart = 0.0
     @Published var trimEnd = 0.0
     @Published var gifLongEdge = 960
@@ -968,6 +969,7 @@ final class VideoToolboxViewModel: ObservableObject {
         audioFadeOutDuration = templateDouble(values["audioFadeOutDuration"], or: audioFadeOutDuration)
         transformHorizontalFlip = templateBool(values["transformHorizontalFlip"], or: transformHorizontalFlip)
         exportEntireVideo = templateBool(values["exportEntireVideo"], or: exportEntireVideo)
+        removeMetadataOnExport = templateBool(values["removeMetadataOnExport"], or: removeMetadataOnExport)
         timeAudioReverse = templateBool(values["timeAudioReverse"], or: timeAudioReverse)
         timeAudioFreezeEnabled = templateBool(values["timeAudioFreezeEnabled"], or: timeAudioFreezeEnabled)
         loopBackgroundMusic = templateBool(values["loopBackgroundMusic"], or: loopBackgroundMusic)
@@ -1131,6 +1133,7 @@ final class VideoToolboxViewModel: ObservableObject {
             "contactSheetColumns": String(contactSheetColumns),
             "audioFormat": audioFormat.rawValue,
             "exportEntireVideo": String(exportEntireVideo),
+            "removeMetadataOnExport": String(removeMetadataOnExport),
             "trimStart": String(trimStart),
             "trimEnd": String(trimEnd),
             "gifLongEdge": String(gifLongEdge),
@@ -1730,6 +1733,7 @@ final class VideoToolboxViewModel: ObservableObject {
         let exportEntireVideo = exportEntireVideo
         let trimStart = trimStart
         let trimEnd = trimEnd
+        let removesMetadata = removeMetadataOnExport
         let collisionStrategy = settings.outputCollisionStrategy
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -1757,6 +1761,7 @@ final class VideoToolboxViewModel: ObservableObject {
                             destinationURL: destinationURL,
                             preset: preset,
                             timeRange: timeRange,
+                            removesMetadata: removesMetadata,
                             collisionStrategy: collisionStrategy
                         )
                         results.append(result.outputURL)
@@ -3500,7 +3505,14 @@ struct ContentView: View {
                         Text("优先 MP4；当前预设不支持时自动使用 MOV")
                             .foregroundStyle(.secondary)
                     }
+                    GridRow {
+                        Text("隐私元数据")
+                        Toggle("导出时清理设备、创建时间、位置和章节信息", isOn: $model.removeMetadataOnExport)
+                            .focusable(false)
+                    }
                 }
+                Text("清理元数据会改用内置 FFmpeg 重新编码为 MP4，以避免保留原始文件中的可识别信息。")
+                    .foregroundStyle(.secondary)
             }
         case .splitMerge:
             VStack(alignment: .leading, spacing: 14) {
@@ -3778,6 +3790,7 @@ struct ContentView: View {
                     }
                     .labelsHidden()
                     .frame(width: 220)
+                    .focusable(false)
                 }
                 GridRow {
                     Text("格式说明")
@@ -3793,6 +3806,7 @@ struct ContentView: View {
                     }
                     .labelsHidden()
                     .frame(width: 180)
+                    .focusable(false)
                 }
                 GridRow {
                     Text("转换范围")

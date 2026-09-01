@@ -66,44 +66,49 @@ Run the end-to-end smoke test with:
    - Estimated output size based on target bitrate before export.
 
 7. **Format conversion**
-   - Convert to MP4, MOV, M4V, MKV, AVI, FLV, or MPEG-TS.
+   - Convert to MP4, MOV, M4V, MKV, AVI, FLV, MPEG-TS, or WebM (VP9 + Opus).
    - MP4, MOV, and M4V use macOS export services when possible; other containers use bundled FFmpeg.
+   - WebM is intended for modern web browsers. Compatibility with Apple system apps such as QuickTime is limited.
 
-8. **SRT subtitle burn-in**
+8. **Metadata-safe export**
+   - Optionally remove embedded creation time, location, device, chapter, and other container metadata when exporting a trimmed video.
+   - Metadata-safe export is re-encoded as MP4 with the bundled FFmpeg so source metadata is not copied through.
+
+9. **SRT subtitle burn-in**
    - Burn standard `.srt` subtitles into the picture.
    - Control font size, position, and opacity.
 
-9. **Cover editor and contact sheets**
+10. **Cover editor and contact sheets**
    - Create 16:9, 9:16, 1:1, or 4:5 cover images from a selected video time.
    - Use a solid-color or blurred background, then add a title, subtitle, logo, and image watermark.
    - Generate 1–6 row by 1–6 column contact sheets; export PNG, JPEG, HEIC, or TIFF.
 
-10. **Text and image watermarks**
+11. **Text and image watermarks**
     - Add a text watermark or an image watermark with alpha transparency.
     - Control font size, opacity, image width, and any of nine placement positions.
 
-11. **GIF export**
+12. **GIF export**
     - Export a chosen time range as a looping GIF.
     - Configure GIF long edge and frame rate; each GIF is capped at 600 frames.
 
-12. **Audio extraction**
+13. **Audio extraction**
     - Extract M4A (AAC), MP3 (192 kbps), WAV, AIFF, or CAF.
     - MP3 uses the bundled encoder; no Homebrew, LAME, or system FFmpeg installation is required.
 
-13. **Speed and audio controls**
+14. **Speed and audio controls**
     - Export at 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, or 2× speed.
     - Reverse video and its original audio together.
     - Freeze a frame at a point on the processed timeline; silence is inserted in the original track to keep audio and video in sync.
    - Remove the original audio, or replace it with a local audio file.
    - Mix BGM and multiple independent audio overlays. Each overlay can have its own start time, trim range, volume, loop, fade-in, and fade-out.
 
-14. **Intro and outro**
+15. **Intro and outro**
     - Add an optional intro and/or outro clip to every queued video.
     - Different resolutions are scaled proportionally and padded to the main video's dimensions.
    - Silent intro/outro clips receive a silent audio track so the final output remains synchronized.
    - Apply the same no-transition, fade, or dissolve choices at each intro/main/outro join.
 
-15. **Privacy masking**
+16. **Privacy masking**
     - Draw, move, and resize multiple regions directly on the preview, or enter normalized X/Y/width/height coordinates.
     - Each region can use pixelation, blur, or a solid-color block.
     - A mask can cover the whole video or a start/end time interval. The same relative-coordinate rules are applied to every video in the queue and are saved in processing templates.
@@ -131,8 +136,8 @@ The Settings button in the upper-right corner opens a separate settings window. 
 
 The Swift source code is released under the [MIT License](LICENSE).
 
-Bundled FFmpeg and LAME components remain under their respective LGPL licenses. The FFmpeg build is arm64-only and excludes GPL and nonfree components. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the files in [ThirdParty/FFmpeg](ThirdParty/FFmpeg) for full notices, licenses, build details, and the reproducible build script.
+Bundled FFmpeg and LAME components remain under their respective LGPL licenses; bundled libvpx is BSD-3-Clause. The FFmpeg build is arm64-only and excludes GPL and nonfree components. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the files in [ThirdParty/FFmpeg](ThirdParty/FFmpeg) for full notices, licenses, build details, and the reproducible build script.
 
 ## Verification
 
-`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, trim/split/merge, transition mixed frames and duration, intro/outro stitching with silent clips and transitions, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, format conversion, text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, original-audio removal, replacement audio, delayed multi-track mixing, GIF export, and multi-format frame extraction.
+`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, trim/split/merge, transition mixed frames and duration, intro/outro stitching with silent clips and transitions, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, MP4 and bundled-container conversion (including WebM), text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, original-audio removal, replacement audio, delayed multi-track mixing, GIF export, and multi-format frame extraction.

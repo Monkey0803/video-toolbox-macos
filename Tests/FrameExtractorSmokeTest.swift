@@ -15,8 +15,11 @@ enum SmokeTestError: LocalizedError {
     case unexpectedCollisionDirectory(String)
     case unexpectedMetadata
     case missingExportedVideo
+    case missingMetadataSanitizedVideo
+    case metadataSanitizationFailed
     case missingConvertedVideo
     case unexpectedConvertedVideoExtension(String)
+    case webMCodecValidationFailed
     case missingTextWatermarkedVideo
     case textWatermarkNotVisible
     case missingImageWatermarkedVideo
@@ -89,10 +92,16 @@ enum SmokeTestError: LocalizedError {
             return "测试视频的信息读取结果不符合预期。"
         case .missingExportedVideo:
             return "没有生成视频导出文件。"
+        case .missingMetadataSanitizedVideo:
+            return "没有生成清理元数据后的视频文件。"
+        case .metadataSanitizationFailed:
+            return "清理元数据后仍检测到测试写入的标题或备注。"
         case .missingConvertedVideo:
             return "没有生成格式转换后的视频文件。"
         case .unexpectedConvertedVideoExtension(let pathExtension):
             return "格式转换后的视频扩展名为 \(pathExtension)，预期为 mp4。"
+        case .webMCodecValidationFailed:
+            return "WebM 导出未检测到 VP9 视频和 Opus 音频编码。"
         case .missingTextWatermarkedVideo:
             return "没有生成文字水印视频。"
         case .textWatermarkNotVisible:
@@ -283,6 +292,9 @@ struct FrameExtractorSmokeTest {
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .appendingPathComponent("Resources/FFmpeg/ffmpeg")
+            let bundledFFprobeURL = bundledFFmpegURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("ffprobe")
 
             let trimmedVideo = try await VideoExporter.exportVideo(
                 videoURL: videoURL,
@@ -296,6 +308,32 @@ struct FrameExtractorSmokeTest {
             let trimmedMetadata = try await VideoInspector.metadata(for: trimmedVideo.outputURL)
             guard trimmedMetadata.duration > 1.5, trimmedMetadata.duration < 2.1 else {
                 throw SmokeTestError.unexpectedExportedDuration(trimmedMetadata.duration)
+            }
+
+            let metadataSourceURL = rootURL.appendingPathComponent("metadata-source.mp4")
+            try createMetadataFixture(
+                sourceURL: videoURL,
+                outputURL: metadataSourceURL,
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard try metadataTagText(in: metadataSourceURL, ffprobeURL: bundledFFprobeURL).contains("Private title") else {
+                throw SmokeTestError.metadataSanitizationFailed
+            }
+            let metadataSanitizedVideo = try await VideoExporter.exportVideo(
+                videoURL: metadataSourceURL,
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                timeRange: VideoTimeRange(start: 0, end: 2),
+                removesMetadata: true,
+                ffmpegURL: bundledFFmpegURL
+            )
+            guard fileManager.fileExists(atPath: metadataSanitizedVideo.outputURL.path) else {
+                throw SmokeTestError.missingMetadataSanitizedVideo
+            }
+            let sanitizedTagText = try metadataTagText(in: metadataSanitizedVideo.outputURL, ffprobeURL: bundledFFprobeURL)
+            guard !sanitizedTagText.contains("Private title"),
+                  !sanitizedTagText.contains("Private comment") else {
+                throw SmokeTestError.metadataSanitizationFailed
             }
 
             let convertedVideo = try await VideoExporter.convertVideo(
@@ -425,6 +463,19 @@ struct FrameExtractorSmokeTest {
             let audioVideoMetadata = try await VideoInspector.metadata(for: videoWithAudioURL)
             guard audioVideoMetadata.hasAudio else {
                 throw SmokeTestError.audioCompositionFailed
+            }
+            let webMVideo = try await VideoExporter.convertVideo(
+                videoURL: videoWithAudioURL,
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                outputFormat: .webm,
+                ffmpegURL: bundledFFmpegURL
+            )
+            let webMCodecs = try streamCodecText(in: webMVideo.outputURL, ffprobeURL: bundledFFprobeURL)
+            guard webMVideo.outputURL.pathExtension.lowercased() == "webm",
+                  webMCodecs.contains("vp9,video"),
+                  webMCodecs.contains("opus,audio") else {
+                throw SmokeTestError.webMCodecValidationFailed
             }
 
             let timedPrivacyResult = try await VideoExporter.exportPrivacyMaskedVideo(
@@ -1247,7 +1298,7 @@ struct FrameExtractorSmokeTest {
                 }
             }
 
-            print("Smoke test passed: settings/template persistence, collision skipping, trim/split/merge with transitions, intro/outro with silent clips and transitions, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, metadata, format conversion, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, audio removal/replacement/multi-track mixing, GIF, and multi-format frame extraction")
+            print("Smoke test passed: settings/template persistence, collision skipping, metadata-safe export, MP4/WebM and bundled-container conversion, trim/split/merge with transitions, intro/outro with silent clips and transitions, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, audio removal/replacement/multi-track mixing, GIF, and multi-format frame extraction")
         } catch {
             fputs("Smoke test failed: \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -1388,6 +1439,70 @@ struct FrameExtractorSmokeTest {
         guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: outputURL.path) else {
             throw SmokeTestError.speechSynthesisFailed
         }
+    }
+
+    private static func createMetadataFixture(
+        sourceURL: URL,
+        outputURL: URL,
+        ffmpegURL: URL
+    ) throws {
+        let process = Process()
+        process.executableURL = ffmpegURL
+        process.arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", sourceURL.path,
+            "-map", "0", "-c", "copy",
+            "-metadata", "title=Private title",
+            "-metadata", "comment=Private comment",
+            outputURL.path
+        ]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw SmokeTestError.videoCreationFailed
+        }
+    }
+
+    private static func metadataTagText(in mediaURL: URL, ffprobeURL: URL) throws -> String {
+        let process = Process()
+        let standardOutput = Pipe()
+        process.executableURL = ffprobeURL
+        process.arguments = [
+            "-v", "error",
+            "-show_entries", "format_tags=title,comment",
+            "-of", "default=noprint_wrappers=1",
+            mediaURL.path
+        ]
+        process.standardOutput = standardOutput
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw SmokeTestError.metadataSanitizationFailed
+        }
+        return String(data: standardOutput.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    }
+
+    private static func streamCodecText(in mediaURL: URL, ffprobeURL: URL) throws -> String {
+        let process = Process()
+        let standardOutput = Pipe()
+        process.executableURL = ffprobeURL
+        process.arguments = [
+            "-v", "error",
+            "-show_entries", "stream=codec_name,codec_type",
+            "-of", "csv=p=0",
+            mediaURL.path
+        ]
+        process.standardOutput = standardOutput
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw SmokeTestError.webMCodecValidationFailed
+        }
+        return String(data: standardOutput.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
     }
 
     private static func audioMeanAmplitude(in videoURL: URL, start: Double, duration: Double) async throws -> Double {

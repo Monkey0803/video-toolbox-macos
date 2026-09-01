@@ -21,7 +21,7 @@ for binary in "$bundled_ffmpeg_dir/ffmpeg" "$bundled_ffmpeg_dir/ffprobe"; do
     exit 1
   fi
 done
-for notice in LICENSE THIRD_PARTY_NOTICES.md ThirdParty/FFmpeg/FFmpeg-LGPL-2.1.txt ThirdParty/FFmpeg/LAME-LGPL-2.0-or-later.txt ThirdParty/FFmpeg/FFMPEG_BUILD_INFO.md; do
+for notice in LICENSE THIRD_PARTY_NOTICES.md ThirdParty/FFmpeg/FFmpeg-LGPL-2.1.txt ThirdParty/FFmpeg/LAME-LGPL-2.0-or-later.txt ThirdParty/FFmpeg/libvpx-BSD-3-Clause.txt ThirdParty/FFmpeg/FFMPEG_BUILD_INFO.md; do
   if [[ ! -f "$script_dir/$notice" ]]; then
     printf '缺少许可证或构建声明：%s\n' "$notice" >&2
     exit 1
@@ -70,6 +70,7 @@ cp "$script_dir/LICENSE" "$licenses_dir/MIT.txt"
 cp "$script_dir/THIRD_PARTY_NOTICES.md" "$licenses_dir/THIRD_PARTY_NOTICES.md"
 cp "$script_dir/ThirdParty/FFmpeg/FFmpeg-LGPL-2.1.txt" "$licenses_dir/FFmpeg-LGPL-2.1.txt"
 cp "$script_dir/ThirdParty/FFmpeg/LAME-LGPL-2.0-or-later.txt" "$licenses_dir/LAME-LGPL-2.0-or-later.txt"
+cp "$script_dir/ThirdParty/FFmpeg/libvpx-BSD-3-Clause.txt" "$licenses_dir/libvpx-BSD-3-Clause.txt"
 cp "$script_dir/ThirdParty/FFmpeg/FFMPEG_BUILD_INFO.md" "$licenses_dir/FFMPEG_BUILD_INFO.md"
 
 /usr/bin/codesign --force --sign - "$resources_dir/FFmpeg/ffmpeg"

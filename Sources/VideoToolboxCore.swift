@@ -54,6 +54,7 @@ enum VideoOutputFormat: String, CaseIterable, Identifiable, Sendable {
     case avi = "AVI"
     case flv = "FLV"
     case mpegTS = "TS（MPEG-TS）"
+    case webm = "WebM（VP9）"
 
     var id: Self { self }
 
@@ -65,7 +66,7 @@ enum VideoOutputFormat: String, CaseIterable, Identifiable, Sendable {
             return .mov
         case .m4v:
             return .m4v
-        case .mkv, .avi, .flv, .mpegTS:
+        case .mkv, .avi, .flv, .mpegTS, .webm:
             return nil
         }
     }
@@ -86,6 +87,8 @@ enum VideoOutputFormat: String, CaseIterable, Identifiable, Sendable {
             return "flv"
         case .mpegTS:
             return "ts"
+        case .webm:
+            return "webm"
         }
     }
 
@@ -103,6 +106,8 @@ enum VideoOutputFormat: String, CaseIterable, Identifiable, Sendable {
             return "flv"
         case .mpegTS:
             return "mpegts"
+        case .webm:
+            return "webm"
         case .mp4, .mov, .m4v:
             return nil
         }
@@ -124,6 +129,8 @@ enum VideoOutputFormat: String, CaseIterable, Identifiable, Sendable {
             return "适合部分传统网页视频与直播工作流。"
         case .mpegTS:
             return "适合广播、传输流和部分硬件播放设备。"
+        case .webm:
+            return "使用 VP9 + Opus，适合网页和支持 WebM 的现代浏览器；Apple 系统应用兼容性较低。"
         }
     }
 }
@@ -776,11 +783,50 @@ enum VideoExporter {
         let text: String
     }
 
+    private static func exportVideoWithoutMetadata(
+        videoURL: URL,
+        destinationURL: URL,
+        preset: VideoExportPreset,
+        timeRange: VideoTimeRange,
+        sourceDuration: Double,
+        ffmpegURL: URL?,
+        collisionStrategy: OutputCollisionStrategy
+    ) async throws -> MediaExportResult {
+        let suffix = timeRange.start > 0.01 || abs(timeRange.end - sourceDuration) > 0.01 ? "_trimmed" : "_export"
+        let outputURL = try OutputFileLocator.availableFileURL(
+            baseName: videoURL.deletingPathExtension().lastPathComponent + suffix,
+            pathExtension: "mp4",
+            in: destinationURL,
+            collisionStrategy: collisionStrategy
+        )
+        var arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+            "-i", videoURL.path,
+            "-ss", ffmpegTime(timeRange.start),
+            "-t", ffmpegTime(timeRange.end - timeRange.start),
+            "-map", "0:v:0", "-map", "0:a?",
+            "-map_metadata", "-1", "-map_chapters", "-1"
+        ]
+        arguments.append(contentsOf: reencodingArguments(for: preset))
+        arguments.append(contentsOf: ["-movflags", "+faststart", outputURL.path])
+        try runBundledFFmpeg(
+            arguments: arguments,
+            ffmpegURL: ffmpegURL,
+            failureDescription: "内置 FFmpeg 未能清理元数据并导出视频。"
+        )
+        guard FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw VideoToolboxError.ffmpegProcessingFailed("内置 FFmpeg 未生成已清理元数据的视频。")
+        }
+        return MediaExportResult(outputURL: outputURL)
+    }
+
     static func exportVideo(
         videoURL: URL,
         destinationURL: URL,
         preset: VideoExportPreset,
         timeRange: VideoTimeRange,
+        removesMetadata: Bool = false,
+        ffmpegURL: URL? = nil,
         collisionStrategy: OutputCollisionStrategy = .automaticNumbering
     ) async throws -> MediaExportResult {
         let asset = AVURLAsset(url: videoURL)
@@ -790,6 +836,17 @@ enum VideoExporter {
         }
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard !tracks.isEmpty else { throw VideoToolboxError.missingVideoTrack }
+        if removesMetadata {
+            return try await exportVideoWithoutMetadata(
+                videoURL: videoURL,
+                destinationURL: destinationURL,
+                preset: preset,
+                timeRange: timeRange,
+                sourceDuration: duration,
+                ffmpegURL: ffmpegURL,
+                collisionStrategy: collisionStrategy
+            )
+        }
         guard let session = AVAssetExportSession(asset: asset, presetName: preset.avPresetName) else {
             throw VideoToolboxError.unsupportedPreset
         }
@@ -2614,7 +2671,11 @@ enum VideoExporter {
             "-map", "0:v:0",
             "-map", "0:a?"
         ]
-        arguments.append(contentsOf: bundledVideoEncodingArguments(for: preset))
+        if outputFormat == .webm {
+            arguments.append(contentsOf: webMEncodingArguments(for: preset))
+        } else {
+            arguments.append(contentsOf: bundledVideoEncodingArguments(for: preset))
+        }
         arguments.append(contentsOf: ["-f", muxerName, outputURL.path])
 
         try runBundledFFmpeg(
@@ -2647,6 +2708,35 @@ enum VideoExporter {
         case .smallerFile:
             return ["-c:v", "h264_videotoolbox", "-b:v", "2M", "-c:a", "aac", "-b:a", "128k"]
         }
+    }
+
+    private static func webMEncodingArguments(for preset: VideoExportPreset) -> [String] {
+        let videoBitrate: String
+        let audioBitrate: String
+        switch preset {
+        case .passthrough, .highQuality:
+            videoBitrate = "8M"
+            audioBitrate = "160k"
+        case .p1080:
+            videoBitrate = "6M"
+            audioBitrate = "160k"
+        case .p720:
+            videoBitrate = "4M"
+            audioBitrate = "128k"
+        case .smallerFile:
+            videoBitrate = "1.5M"
+            audioBitrate = "96k"
+        }
+        var arguments = ["-c:v", "libvpx-vp9", "-b:v", videoBitrate, "-row-mt", "1", "-deadline", "good", "-strict", "-2", "-c:a", "opus", "-b:a", audioBitrate]
+        switch preset {
+        case .p1080:
+            arguments.insert(contentsOf: ["-vf", "scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2"], at: 0)
+        case .p720:
+            arguments.insert(contentsOf: ["-vf", "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"], at: 0)
+        default:
+            break
+        }
+        return arguments
     }
 
     private static func runBundledFFmpeg(

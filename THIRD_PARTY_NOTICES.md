@@ -17,3 +17,9 @@ FFmpeg 的 MP3 编码使用 LAME 4.0 的静态 `libmp3lame`。LAME 以 LGPL v2 �
 
 本项目自身的 Swift 源码采用 MIT License；第三方组件仍遵循各自的许可证，
 不会被重新许可为 MIT。
+
+## libvpx 1.16.0
+
+WebM（VP9）编码使用 libvpx 1.16.0 的静态 `libvpx`。libvpx 采用 BSD 3-Clause
+许可证；完整许可证文本随项目和最终 App 一起提供。该静态库仅用于 App 内置的
+Apple Silicon FFmpeg，不引入 Homebrew 或其他外部动态库依赖。
