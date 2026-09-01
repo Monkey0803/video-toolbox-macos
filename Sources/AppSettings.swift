@@ -99,6 +99,13 @@ final class AppSettings: ObservableObject {
         static let defaultConversionFormat = "settings.defaultConversionFormat"
         static let defaultVideoExportPreset = "settings.defaultVideoExportPreset"
         static let outputCollisionStrategy = "settings.outputCollisionStrategy"
+        static let outputNamePrefix = "settings.outputNamePrefix"
+        static let outputNameSuffix = "settings.outputNameSuffix"
+        static let outputNameIncludesOriginal = "settings.outputNameIncludesOriginal"
+        static let outputNameIncludesDate = "settings.outputNameIncludesDate"
+        static let outputNameIncludesSequence = "settings.outputNameIncludesSequence"
+        static let outputNameSequenceStart = "settings.outputNameSequenceStart"
+        static let outputNameSequenceDigits = "settings.outputNameSequenceDigits"
         static let preventSleepDuringProcessing = "settings.preventSleepDuringProcessing"
         static let processingTemplates = "settings.processingTemplates"
         static let processingHistory = "settings.processingHistory"
@@ -136,6 +143,27 @@ final class AppSettings: ObservableObject {
     @Published var outputCollisionStrategy: OutputCollisionStrategy {
         didSet { defaults.set(outputCollisionStrategy.rawValue, forKey: Key.outputCollisionStrategy) }
     }
+    @Published var outputNamePrefix: String {
+        didSet { defaults.set(outputNamePrefix, forKey: Key.outputNamePrefix) }
+    }
+    @Published var outputNameSuffix: String {
+        didSet { defaults.set(outputNameSuffix, forKey: Key.outputNameSuffix) }
+    }
+    @Published var outputNameIncludesOriginal: Bool {
+        didSet { defaults.set(outputNameIncludesOriginal, forKey: Key.outputNameIncludesOriginal) }
+    }
+    @Published var outputNameIncludesDate: Bool {
+        didSet { defaults.set(outputNameIncludesDate, forKey: Key.outputNameIncludesDate) }
+    }
+    @Published var outputNameIncludesSequence: Bool {
+        didSet { defaults.set(outputNameIncludesSequence, forKey: Key.outputNameIncludesSequence) }
+    }
+    @Published var outputNameSequenceStart: Int {
+        didSet { defaults.set(outputNameSequenceStart, forKey: Key.outputNameSequenceStart) }
+    }
+    @Published var outputNameSequenceDigits: Int {
+        didSet { defaults.set(outputNameSequenceDigits, forKey: Key.outputNameSequenceDigits) }
+    }
     @Published var preventSleepDuringProcessing: Bool {
         didSet { defaults.set(preventSleepDuringProcessing, forKey: Key.preventSleepDuringProcessing) }
     }
@@ -171,6 +199,15 @@ final class AppSettings: ObservableObject {
         outputCollisionStrategy = OutputCollisionStrategy(
             rawValue: defaults.string(forKey: Key.outputCollisionStrategy) ?? ""
         ) ?? .automaticNumbering
+        outputNamePrefix = defaults.string(forKey: Key.outputNamePrefix) ?? ""
+        outputNameSuffix = defaults.string(forKey: Key.outputNameSuffix) ?? ""
+        outputNameIncludesOriginal = defaults.object(forKey: Key.outputNameIncludesOriginal) as? Bool ?? true
+        outputNameIncludesDate = defaults.bool(forKey: Key.outputNameIncludesDate)
+        outputNameIncludesSequence = defaults.bool(forKey: Key.outputNameIncludesSequence)
+        let sequenceStart = defaults.integer(forKey: Key.outputNameSequenceStart)
+        outputNameSequenceStart = sequenceStart > 0 ? sequenceStart : 1
+        let sequenceDigits = defaults.integer(forKey: Key.outputNameSequenceDigits)
+        outputNameSequenceDigits = sequenceDigits > 0 ? min(sequenceDigits, 6) : 3
         preventSleepDuringProcessing = defaults.object(forKey: Key.preventSleepDuringProcessing) as? Bool ?? true
         processingTemplates = Self.loadProcessingTemplates(from: defaults)
         processingHistory = Self.loadProcessingHistory(from: defaults)
@@ -184,6 +221,18 @@ final class AppSettings: ObservableObject {
             return nil
         }
         return URL(fileURLWithPath: fixedDestinationPath, isDirectory: true)
+    }
+
+    var outputNamingConfiguration: OutputNamingConfiguration {
+        OutputNamingConfiguration(
+            prefix: outputNamePrefix,
+            suffix: outputNameSuffix,
+            includesOriginalFileName: outputNameIncludesOriginal,
+            includesDate: outputNameIncludesDate,
+            includesSequence: outputNameIncludesSequence,
+            sequenceStart: max(1, outputNameSequenceStart),
+            sequenceDigits: min(max(1, outputNameSequenceDigits), 6)
+        )
     }
 
     func saveProcessingTemplate(name: String, values: [String: String]) {

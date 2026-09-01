@@ -28,6 +28,14 @@ struct BatchOutcome: Sendable {
     }
 }
 
+struct BatchSummary: Equatable {
+    let successfulCount: Int
+    let failedCount: Int
+    let totalBytes: Int64
+    let wasCancelled: Bool
+    let outputDirectory: URL?
+}
+
 private final class BatchCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var isRequested = false
@@ -550,6 +558,7 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published var frameImageFormat: FrameImageFormat = .png
     @Published var exportPreset: VideoExportPreset = .highQuality
     @Published var conversionFormat: VideoOutputFormat = .mp4
+    @Published var platformExportPreset: PlatformExportPreset = .none
     @Published var splitMergeMode: SplitMergeMode = .split
     @Published var splitDuration = 60.0
     @Published var mergeTransition: VideoTransition = .none
@@ -634,6 +643,7 @@ final class VideoToolboxViewModel: ObservableObject {
     @Published private(set) var isError = false
     @Published private(set) var resultURLs: [URL] = []
     @Published private(set) var failureMessages: [String] = []
+    @Published private(set) var lastBatchSummary: BatchSummary?
     @Published private(set) var mergeEstimatedDuration: Double?
 
     init(settings: AppSettings) {
@@ -867,6 +877,9 @@ final class VideoToolboxViewModel: ObservableObject {
         if let rawValue = values["conversionFormat"], let value = VideoOutputFormat(rawValue: rawValue) {
             conversionFormat = value
         }
+        if let rawValue = values["platformExportPreset"], let value = PlatformExportPreset(rawValue: rawValue) {
+            platformExportPreset = value
+        }
         if let rawValue = values["splitMergeMode"], let value = SplitMergeMode(rawValue: rawValue) {
             splitMergeMode = value
         }
@@ -1097,6 +1110,7 @@ final class VideoToolboxViewModel: ObservableObject {
             "frameImageFormat": frameImageFormat.rawValue,
             "exportPreset": exportPreset.rawValue,
             "conversionFormat": conversionFormat.rawValue,
+            "platformExportPreset": platformExportPreset.rawValue,
             "splitMergeMode": splitMergeMode.rawValue,
             "splitDuration": String(splitDuration),
             "mergeTransition": mergeTransition.rawValue,
@@ -1630,6 +1644,30 @@ final class VideoToolboxViewModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting(resultURLs)
     }
 
+    func openLastOutputDirectory() {
+        guard let outputDirectory = lastBatchSummary?.outputDirectory else { return }
+        NSWorkspace.shared.open(outputDirectory)
+    }
+
+    private func outputNamingContext(for videos: [URL]) -> OutputNamingContext {
+        OutputNamingContext(
+            configuration: settings.outputNamingConfiguration,
+            sourceBaseNames: videos.map { $0.deletingPathExtension().lastPathComponent },
+            date: Date()
+        )
+    }
+
+    private nonisolated static func runBatch<Output: Sendable>(
+        namingContext: OutputNamingContext,
+        operation: @escaping @Sendable () async -> Output
+    ) async -> Output {
+        await Task.detached(priority: .userInitiated) {
+            await OutputFileLocator.$namingContext.withValue(namingContext) {
+                await operation()
+            }
+        }.value
+    }
+
     private func loadMetadata(for videoURL: URL) {
         isInspecting = true
         Task { [weak self] in
@@ -1669,6 +1707,7 @@ final class VideoToolboxViewModel: ObservableObject {
         let interval = interval
         let imageFormat = frameImageFormat
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         let reporter = BatchProgressReporter { [weak self] index, total, name, frames, frameTotal in
             self?.currentVideoIndex = index
             self?.totalVideos = total
@@ -1682,7 +1721,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -1717,7 +1756,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "抽帧")
         }
     }
@@ -1730,11 +1769,13 @@ final class VideoToolboxViewModel: ObservableObject {
 
         beginProcessing(message: "准备批量导出视频…", videoCount: videos.count)
         let preset = exportPreset
+        let platformPreset = platformExportPreset
         let exportEntireVideo = exportEntireVideo
         let trimStart = trimStart
         let trimEnd = trimEnd
         let removesMetadata = removeMetadataOnExport
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
             self?.totalVideos = total
@@ -1742,7 +1783,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -1761,6 +1802,7 @@ final class VideoToolboxViewModel: ObservableObject {
                             destinationURL: destinationURL,
                             preset: preset,
                             timeRange: timeRange,
+                            platformPreset: platformPreset,
                             removesMetadata: removesMetadata,
                             collisionStrategy: collisionStrategy
                         )
@@ -1770,7 +1812,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "视频导出")
         }
     }
@@ -1781,6 +1823,7 @@ final class VideoToolboxViewModel: ObservableObject {
         let transition = mergeTransition
         let transitionDuration = mergeTransitionDuration
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
 
         if mode == .merge {
             guard videos.count >= 2 else {
@@ -1793,7 +1836,7 @@ final class VideoToolboxViewModel: ObservableObject {
             }
             beginProcessing(message: "准备合并队列中的视频…", videoCount: 1)
             Task { [weak self] in
-                let outcome = await Task.detached(priority: .userInitiated) {
+                let outcome = await Self.runBatch(namingContext: namingContext) {
                     if batchCancellation.requested() {
                         return BatchOutcome(resultURLs: [], failures: [], wasCancelled: true)
                     }
@@ -1814,7 +1857,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     } catch {
                         return BatchOutcome(resultURLs: [], failures: ["队列合并：\(error.localizedDescription)"])
                     }
-                }.value
+                }
                 self?.finishBatch(outcome, successLabel: "视频合并")
             }
             return
@@ -1832,7 +1875,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在分割视频 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -1854,7 +1897,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "视频分割")
         }
     }
@@ -1880,6 +1923,7 @@ final class VideoToolboxViewModel: ObservableObject {
             preset: exportPreset
         )
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量调整画面…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -1887,7 +1931,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在调整画面 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -1908,7 +1952,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "画面调整")
         }
     }
@@ -1928,6 +1972,7 @@ final class VideoToolboxViewModel: ObservableObject {
             preset: exportPreset
         )
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量适配画布…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -1935,7 +1980,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在适配画布 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -1956,7 +2001,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "画布适配")
         }
     }
@@ -1964,6 +2009,7 @@ final class VideoToolboxViewModel: ObservableObject {
     private func compressVideos(videos: [URL], destinationURL: URL) {
         let profile = compressionProfile
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量压缩视频…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -1971,7 +2017,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在压缩视频 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -1992,7 +2038,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "视频压缩")
         }
     }
@@ -2014,6 +2060,7 @@ final class VideoToolboxViewModel: ObservableObject {
         )
         let preset = exportPreset
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量烧录字幕…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -2021,7 +2068,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在烧录字幕 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2043,7 +2090,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "字幕烧录")
         }
     }
@@ -2081,6 +2128,7 @@ final class VideoToolboxViewModel: ObservableObject {
             imageWatermarkURL: coverImageWatermarkURL
         )
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量生成缩略图…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -2088,7 +2136,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在生成图片 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2125,7 +2173,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: mode == .cover ? "封面编辑导出" : "缩略图生成")
         }
     }
@@ -2135,6 +2183,7 @@ final class VideoToolboxViewModel: ObservableObject {
         let preset = exportPreset
         let outputFormat = conversionFormat
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
             self?.totalVideos = total
@@ -2142,7 +2191,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2164,7 +2213,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "格式转换")
         }
     }
@@ -2205,6 +2254,7 @@ final class VideoToolboxViewModel: ObservableObject {
             position: watermarkPosition
         )
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
             self?.totalVideos = total
@@ -2212,7 +2262,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2234,7 +2284,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "水印导出")
         }
     }
@@ -2243,6 +2293,7 @@ final class VideoToolboxViewModel: ObservableObject {
         beginProcessing(message: "准备批量导出 \(audioFormat.rawValue)…", videoCount: videos.count)
         let format = audioFormat
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
             self?.totalVideos = total
@@ -2250,7 +2301,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2271,7 +2322,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "\(format.rawValue) 音频导出")
         }
     }
@@ -2314,6 +2365,7 @@ final class VideoToolboxViewModel: ObservableObject {
             additionalAudioTracks: additionalAudioTracks
         )
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量处理变速与音频…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -2322,7 +2374,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2343,7 +2395,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "变速与音频处理")
         }
     }
@@ -2366,6 +2418,7 @@ final class VideoToolboxViewModel: ObservableObject {
             transitionDuration: introOutroTransitionDuration
         )
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量添加片头片尾…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -2374,7 +2427,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2395,7 +2448,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "片头片尾导出")
         }
     }
@@ -2407,6 +2460,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
         let configuration = PrivacyMaskConfiguration(regions: privacyRegions, preset: exportPreset)
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         beginProcessing(message: "准备批量应用隐私遮挡…", videoCount: videos.count)
         let reporter = BatchProgressReporter { [weak self] index, total, name, _, _ in
             self?.currentVideoIndex = index
@@ -2414,7 +2468,7 @@ final class VideoToolboxViewModel: ObservableObject {
             self?.statusMessage = "正在应用隐私遮挡 \(index) / \(total)：\(name)"
         }
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2435,7 +2489,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "隐私遮挡导出")
         }
     }
@@ -2461,6 +2515,7 @@ final class VideoToolboxViewModel: ObservableObject {
         let longEdge = gifLongEdge
         let framesPerSecond = gifFramesPerSecond
         let collisionStrategy = settings.outputCollisionStrategy
+        let namingContext = outputNamingContext(for: videos)
         let reporter = BatchProgressReporter { [weak self] index, total, name, frames, frameTotal in
             self?.currentVideoIndex = index
             self?.totalVideos = total
@@ -2474,7 +2529,7 @@ final class VideoToolboxViewModel: ObservableObject {
         }
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await Self.runBatch(namingContext: namingContext) {
                 var results: [URL] = []
                 var failures: [String] = []
                 for (offset, videoURL) in videos.enumerated() {
@@ -2514,7 +2569,7 @@ final class VideoToolboxViewModel: ObservableObject {
                     }
                 }
                 return BatchOutcome(resultURLs: results, failures: failures, wasCancelled: batchCancellation.requested())
-            }.value
+            }
             self?.finishBatch(outcome, successLabel: "GIF 导出")
         }
     }
@@ -2526,6 +2581,7 @@ final class VideoToolboxViewModel: ObservableObject {
         isError = false
         resultURLs = []
         failureMessages = []
+        lastBatchSummary = nil
         currentVideoIndex = 0
         totalVideos = videoCount
         completedFrames = 0
@@ -2549,6 +2605,13 @@ final class VideoToolboxViewModel: ObservableObject {
         endProcessingActivity()
         resultURLs = outcome.resultURLs
         failureMessages = outcome.failures
+        lastBatchSummary = BatchSummary(
+            successfulCount: outcome.resultURLs.count,
+            failedCount: outcome.failures.count,
+            totalBytes: OutputFileStatistics.totalByteCount(for: outcome.resultURLs),
+            wasCancelled: outcome.wasCancelled,
+            outputDirectory: outcome.resultURLs.first?.deletingLastPathComponent()
+        )
         settings.appendProcessingHistory(
             toolName: selectedTool.rawValue,
             inputURLs: queue.map(\.url),
@@ -2791,6 +2854,7 @@ struct ContentView: View {
                 }
 
                 processingStatus
+                batchSummarySection
                 failureSection
                 actionSection
             }
@@ -2903,6 +2967,13 @@ struct ContentView: View {
                     GridRow { Text("分辨率"); Text("\(Int(metadata.pixelSize.width)) × \(Int(metadata.pixelSize.height))") }
                     GridRow { Text("格式 / 文件大小"); Text("\(metadata.fileExtension) / \(metadata.fileSize.map(formattedFileSize) ?? "未知")") }
                     GridRow { Text("音频轨道"); Text(metadata.hasAudio ? "有，可提取音频" : "无") }
+                    GridRow { Text("视频码率"); Text(metadata.videoBitrate.map(formattedBitrate) ?? "未包含 / 无法读取") }
+                    GridRow { Text("创建时间"); Text(metadata.creationDate ?? "未包含 / 无法读取") }
+                    GridRow { Text("设备"); Text(metadata.device ?? "未包含 / 无法读取") }
+                    GridRow { Text("位置"); Text(metadata.location ?? "未包含 / 无法读取") }
+                    if let title = metadata.title {
+                        GridRow { Text("标题"); Text(title) }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 4)
@@ -2910,6 +2981,34 @@ struct ContentView: View {
         } else if model.isInspecting {
             ProgressView("正在读取所选视频信息…")
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var batchSummarySection: some View {
+        if let summary = model.lastBatchSummary {
+            GroupBox("本次导出汇总") {
+                HStack(spacing: 16) {
+                    Text("成功 \(summary.successfulCount)")
+                    Text("失败 \(summary.failedCount)")
+                    Text("总大小 \(formattedFileSize(summary.totalBytes))")
+                    if summary.wasCancelled {
+                        Text("已取消")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !model.resultURLs.isEmpty {
+                        Button("定位输出文件", action: model.revealResults)
+                            .focusable(false)
+                    }
+                    if summary.outputDirectory != nil {
+                        Button("打开输出目录", action: model.openLastOutputDirectory)
+                            .focusable(false)
+                    }
+                }
+                .font(.callout)
+                .padding(.vertical, 3)
+            }
         }
     }
 
@@ -3468,6 +3567,24 @@ struct ContentView: View {
 
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 14) {
                     GridRow {
+                        Text("平台预设")
+                        Picker("平台预设", selection: $model.platformExportPreset) {
+                            ForEach(PlatformExportPreset.allCases) { preset in
+                                Text(preset.rawValue).tag(preset)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 250)
+                        .focusable(false)
+                    }
+                    if model.platformExportPreset != .none {
+                        GridRow {
+                            Text("预设参数")
+                            Text(model.platformExportPreset.detail)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    GridRow {
                         Text("导出质量")
                         Picker("导出质量", selection: $model.exportPreset) {
                             ForEach(VideoExportPreset.allCases) { preset in
@@ -3477,6 +3594,7 @@ struct ContentView: View {
                         .labelsHidden()
                         .frame(width: 220)
                         .focusable(false)
+                        .disabled(model.platformExportPreset != .none)
                     }
                     GridRow {
                         Text("导出范围")
@@ -3502,7 +3620,7 @@ struct ContentView: View {
                     }
                     GridRow {
                         Text("输出格式")
-                        Text("优先 MP4；当前预设不支持时自动使用 MOV")
+                        Text(model.platformExportPreset == .none ? "优先 MP4；当前预设不支持时自动使用 MOV" : "MP4（H.264 + AAC）；画面等比缩放并补黑边")
                             .foregroundStyle(.secondary)
                     }
                     GridRow {
@@ -3511,7 +3629,17 @@ struct ContentView: View {
                             .focusable(false)
                     }
                 }
-                Text("清理元数据会改用内置 FFmpeg 重新编码为 MP4，以避免保留原始文件中的可识别信息。")
+                outputPreviewDetails(
+                    VideoExporter.outputPreview(
+                        outputFormat: .mp4,
+                        preset: model.exportPreset,
+                        platformPreset: model.platformExportPreset,
+                        metadata: model.metadata
+                    )
+                )
+                Text(model.platformExportPreset == .none
+                    ? "清理元数据会改用内置 FFmpeg 重新编码为 MP4，以避免保留原始文件中的可识别信息。"
+                    : "平台预设会覆盖手动质量中的尺寸、帧率和码率；裁剪范围、元数据清理与同名文件策略仍然生效。")
                     .foregroundStyle(.secondary)
             }
         case .splitMerge:
@@ -3821,6 +3949,16 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            outputPreviewDetails(
+                VideoExporter.outputPreview(
+                    outputFormat: model.conversionFormat,
+                    preset: model.exportPreset,
+                    metadata: model.metadata
+                )
+            )
+            Text(model.conversionFormat.transparencyDetail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         case .subtitles:
             VStack(alignment: .leading, spacing: 14) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 14) {
@@ -4523,6 +4661,37 @@ struct ContentView: View {
     private func formattedFileSize(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
+
+    private func formattedBitrate(_ bitsPerSecond: Int) -> String {
+        if bitsPerSecond >= 1_000_000 {
+            return String(format: "%.1f Mbps", Double(bitsPerSecond) / 1_000_000)
+        }
+        return "\(max(0, bitsPerSecond) / 1_000) kbps"
+    }
+
+    @ViewBuilder
+    private func outputPreviewDetails(_ preview: VideoOutputPreview) -> some View {
+        GroupBox("导出预览") {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
+                GridRow { Text("容器 / 编码"); Text("\(preview.container) · \(preview.videoEncoding) · \(preview.audioEncoding)") }
+                if let dimensions = preview.dimensions {
+                    GridRow { Text("目标尺寸"); Text("\(Int(dimensions.width)) × \(Int(dimensions.height))") }
+                }
+                if let fps = preview.framesPerSecond {
+                    GridRow { Text("帧率"); Text("\(fps) fps") }
+                }
+                GridRow {
+                    Text("目标码率")
+                    Text("视频 \(preview.videoBitrate.map(formattedBitrate) ?? "保持源文件")\(preview.audioBitrate.map { " · 音频 \(formattedBitrate($0))" } ?? "")")
+                }
+                GridRow { Text("预计体积"); Text(preview.estimatedFileSize.map(formattedFileSize) ?? "选择视频后显示") }
+                GridRow { Text("兼容性"); Text(preview.compatibility) }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
+        }
+    }
 }
 
 @MainActor
@@ -4662,8 +4831,40 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Section("批量命名") {
+                TextField("前缀", text: $settings.outputNamePrefix)
+                TextField("后缀", text: $settings.outputNameSuffix)
+                Toggle("包含原文件名", isOn: $settings.outputNameIncludesOriginal)
+                    .focusable(false)
+                Toggle("包含日期（yyyyMMdd）", isOn: $settings.outputNameIncludesDate)
+                    .focusable(false)
+                Toggle("包含序号", isOn: $settings.outputNameIncludesSequence)
+                    .focusable(false)
+                if settings.outputNameIncludesSequence {
+                    TextField("起始序号", value: $settings.outputNameSequenceStart, format: .number)
+                    TextField("序号补零位数", value: $settings.outputNameSequenceDigits, format: .number)
+                }
+                Text("示例：\(outputNamingExample)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("命名规则会应用到所有批量工具；工具自身的后缀（例如 _converted）会保留。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
+    }
+
+    private var outputNamingExample: String {
+        let configuration = settings.outputNamingConfiguration
+        let context = OutputNamingContext(
+            configuration: configuration,
+            sourceBaseNames: ["travel_clip"],
+            date: Date()
+        )
+        return OutputFileLocator.$namingContext.withValue(context) {
+            OutputFileLocator.outputBaseName(from: "travel_clip_converted") + ".mp4"
+        }
     }
 
     private var processingSettings: some View {

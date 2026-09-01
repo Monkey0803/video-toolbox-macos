@@ -14,6 +14,48 @@ struct VideoMetadata: Sendable {
     let hasAudio: Bool
     let fileSize: Int64?
     let fileExtension: String
+    let creationDate: String?
+    let location: String?
+    let device: String?
+    let title: String?
+    let videoBitrate: Int?
+}
+
+struct OutputNamingConfiguration: Codable, Equatable, Sendable {
+    var prefix: String = ""
+    var suffix: String = ""
+    var includesOriginalFileName: Bool = true
+    var includesDate: Bool = false
+    var includesSequence: Bool = false
+    var sequenceStart: Int = 1
+    var sequenceDigits: Int = 3
+
+    static let `default` = OutputNamingConfiguration()
+}
+
+struct OutputNamingContext: Sendable {
+    let configuration: OutputNamingConfiguration
+    let sourceBaseNames: [String]
+    let date: Date
+
+    func sequence(for outputBaseName: String) -> Int {
+        let inputIndex = sourceBaseNames.firstIndex {
+            outputBaseName == $0 || outputBaseName.hasPrefix($0 + "_")
+        } ?? 0
+        return max(1, configuration.sequenceStart) + inputIndex
+    }
+}
+
+struct VideoOutputPreview: Sendable {
+    let container: String
+    let videoEncoding: String
+    let audioEncoding: String
+    let dimensions: CGSize?
+    let framesPerSecond: Int?
+    let videoBitrate: Int?
+    let audioBitrate: Int?
+    let estimatedFileSize: Int64?
+    let compatibility: String
 }
 
 struct VideoTimeRange: Sendable {
@@ -42,6 +84,64 @@ enum VideoExportPreset: String, CaseIterable, Identifiable, Sendable {
             return AVAssetExportPreset1280x720
         case .smallerFile:
             return AVAssetExportPresetMediumQuality
+        }
+    }
+}
+
+enum PlatformExportPreset: String, CaseIterable, Identifiable, Sendable {
+    case none = "不使用平台预设"
+    case douyin = "抖音（竖版 9:16）"
+    case xiaohongshu = "小红书（竖版 3:4）"
+    case bilibili = "B 站（横版 16:9）"
+    case youtube = "YouTube（横版 16:9）"
+    case instagram = "Instagram Reels（竖版 9:16）"
+    case wechat = "微信视频号（横版 16:9）"
+
+    var id: Self { self }
+
+    var outputSize: CGSize? {
+        switch self {
+        case .none: return nil
+        case .douyin, .instagram: return CGSize(width: 1080, height: 1920)
+        case .xiaohongshu: return CGSize(width: 1080, height: 1440)
+        case .bilibili, .youtube: return CGSize(width: 1920, height: 1080)
+        case .wechat: return CGSize(width: 1280, height: 720)
+        }
+    }
+
+    var framesPerSecond: Int {
+        switch self {
+        case .bilibili: return 60
+        case .none, .douyin, .xiaohongshu, .youtube, .instagram, .wechat: return 30
+        }
+    }
+
+    var videoBitrate: Int {
+        switch self {
+        case .none: return 0
+        case .douyin, .xiaohongshu, .instagram: return 8_000_000
+        case .bilibili, .youtube: return 12_000_000
+        case .wechat: return 4_000_000
+        }
+    }
+
+    var audioBitrate: Int {
+        switch self {
+        case .none: return 0
+        case .douyin, .xiaohongshu, .bilibili, .youtube, .instagram, .wechat: return 192_000
+        }
+    }
+
+    var detail: String {
+        guard let outputSize else { return "沿用手动选择的导出质量与视频尺寸。" }
+        return "输出 MP4（H.264 + AAC），\(Int(outputSize.width)) × \(Int(outputSize.height))、\(framesPerSecond) fps、视频约 \(videoBitrate / 1_000_000) Mbps。平台规则可能调整，请在发布前以平台最新要求为准。"
+    }
+
+    var compatibility: String {
+        switch self {
+        case .none: return ""
+        case .douyin, .xiaohongshu, .instagram: return "竖版画面会等比缩放并以黑边补齐目标比例。"
+        case .bilibili, .youtube, .wechat: return "横版画面会等比缩放并以黑边补齐目标比例。"
         }
     }
 }
@@ -131,6 +231,15 @@ enum VideoOutputFormat: String, CaseIterable, Identifiable, Sendable {
             return "适合广播、传输流和部分硬件播放设备。"
         case .webm:
             return "使用 VP9 + Opus，适合网页和支持 WebM 的现代浏览器；Apple 系统应用兼容性较低。"
+        }
+    }
+
+    var transparencyDetail: String {
+        switch self {
+        case .mov:
+            return "当前 MOV 导出不保留透明通道。透明视频通常需要 ProRes 4444 MOV 等专业编码；本版本尚不提供透明视频导出。"
+        case .mp4, .m4v, .mkv, .avi, .flv, .mpegTS, .webm:
+            return "当前格式的本 App 导出不保留透明通道。透明素材请保留原文件，或在专业工具中导出 ProRes 4444 MOV。"
         }
     }
 }
@@ -760,6 +869,32 @@ enum VideoInspector {
         let displaySize = CGSize(width: abs(transformedRect.width), height: abs(transformedRect.height))
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let fileSize = try? videoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+        let estimatedDataRate = try await videoTrack.load(.estimatedDataRate)
+        let commonMetadata = (try? await asset.load(.commonMetadata)) ?? []
+        let assetMetadata = (try? await asset.load(.metadata)) ?? []
+        let metadataItems = commonMetadata + assetMetadata
+
+        func metadataValue(matching keywords: [String]) async -> String? {
+            for item in metadataItems {
+                let identifier = item.identifier?.rawValue.lowercased() ?? ""
+                let commonKey = item.commonKey?.rawValue.lowercased() ?? ""
+                let key = "\(identifier) \(commonKey)"
+                guard keywords.contains(where: { key.contains($0) }) else { continue }
+                if let date = try? await item.load(.dateValue) {
+                    let formatter = ISO8601DateFormatter()
+                    return formatter.string(from: date)
+                }
+                if let value = try? await item.load(.stringValue),
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return value
+                }
+            }
+            return nil
+        }
+
+        let make = await metadataValue(matching: ["make"])
+        let model = await metadataValue(matching: ["model"])
+        let device = [make, model].compactMap { $0 }.joined(separator: " · ")
 
         guard duration.seconds.isFinite, duration.seconds > 0 else {
             throw VideoToolboxError.cannotReadMetadata
@@ -769,7 +904,12 @@ enum VideoInspector {
             pixelSize: displaySize,
             hasAudio: !audioTracks.isEmpty,
             fileSize: fileSize,
-            fileExtension: videoURL.pathExtension.uppercased()
+            fileExtension: videoURL.pathExtension.uppercased(),
+            creationDate: await metadataValue(matching: ["creationdate", "creation_date", "contentcreatedate", "dateutc"]),
+            location: await metadataValue(matching: ["location", "iso6709"]),
+            device: device.isEmpty ? nil : device,
+            title: await metadataValue(matching: ["title"]),
+            videoBitrate: estimatedDataRate > 0 ? Int(estimatedDataRate.rounded()) : nil
         )
     }
 }
@@ -781,6 +921,92 @@ enum VideoExporter {
         let start: Double
         let end: Double
         let text: String
+    }
+
+    static func outputPreview(
+        outputFormat: VideoOutputFormat,
+        preset: VideoExportPreset,
+        platformPreset: PlatformExportPreset = .none,
+        metadata: VideoMetadata?
+    ) -> VideoOutputPreview {
+        if platformPreset != .none, let outputSize = platformPreset.outputSize {
+            let totalBitrate = platformPreset.videoBitrate + (metadata?.hasAudio == true ? platformPreset.audioBitrate : 0)
+            return VideoOutputPreview(
+                container: "MP4",
+                videoEncoding: "H.264（VideoToolbox）",
+                audioEncoding: metadata?.hasAudio == true ? "AAC" : "无音频轨道",
+                dimensions: outputSize,
+                framesPerSecond: platformPreset.framesPerSecond,
+                videoBitrate: platformPreset.videoBitrate,
+                audioBitrate: metadata?.hasAudio == true ? platformPreset.audioBitrate : nil,
+                estimatedFileSize: metadata.map { Int64((max(0, $0.duration) * Double(totalBitrate) / 8).rounded(.up)) },
+                compatibility: platformPreset.compatibility
+            )
+        }
+
+        if outputFormat == .webm {
+            let bitrate = webMBitrates(for: preset)
+            let totalBitrate = bitrate.video + (metadata?.hasAudio == true ? bitrate.audio : 0)
+            return VideoOutputPreview(
+                container: "WebM",
+                videoEncoding: "VP9（libvpx）",
+                audioEncoding: metadata?.hasAudio == true ? "Opus" : "无音频轨道",
+                dimensions: nil,
+                framesPerSecond: nil,
+                videoBitrate: bitrate.video,
+                audioBitrate: metadata?.hasAudio == true ? bitrate.audio : nil,
+                estimatedFileSize: metadata.map { Int64((max(0, $0.duration) * Double(totalBitrate) / 8).rounded(.up)) },
+                compatibility: outputFormat.detail
+            )
+        }
+
+        if outputFormat.usesBundledFFmpeg {
+            let bitrate = standardBitrates(for: preset)
+            let totalBitrate = bitrate.video + (metadata?.hasAudio == true ? bitrate.audio : 0)
+            return VideoOutputPreview(
+                container: outputFormat.pathExtension.uppercased(),
+                videoEncoding: preset == .passthrough ? "保持源视频编码" : "H.264（VideoToolbox）",
+                audioEncoding: metadata?.hasAudio == true ? (preset == .passthrough ? "保持源音频编码" : "AAC") : "无音频轨道",
+                dimensions: nil,
+                framesPerSecond: nil,
+                videoBitrate: preset == .passthrough ? metadata?.videoBitrate : bitrate.video,
+                audioBitrate: preset == .passthrough ? nil : (metadata?.hasAudio == true ? bitrate.audio : nil),
+                estimatedFileSize: preset == .passthrough ? metadata?.fileSize : metadata.map { Int64((max(0, $0.duration) * Double(totalBitrate) / 8).rounded(.up)) },
+                compatibility: outputFormat.detail
+            )
+        }
+
+        let bitrate = standardBitrates(for: preset)
+        let totalBitrate = bitrate.video + (metadata?.hasAudio == true ? bitrate.audio : 0)
+        return VideoOutputPreview(
+            container: outputFormat.pathExtension.uppercased(),
+            videoEncoding: preset == .passthrough ? "由 macOS 保持源编码" : "由 macOS 导出预设决定",
+            audioEncoding: metadata?.hasAudio == true ? (preset == .passthrough ? "保持源音频编码" : "由 macOS 导出预设决定") : "无音频轨道",
+            dimensions: nil,
+            framesPerSecond: nil,
+            videoBitrate: preset == .passthrough ? metadata?.videoBitrate : bitrate.video,
+            audioBitrate: preset == .passthrough ? nil : (metadata?.hasAudio == true ? bitrate.audio : nil),
+            estimatedFileSize: preset == .passthrough ? metadata?.fileSize : metadata.map { Int64((max(0, $0.duration) * Double(totalBitrate) / 8).rounded(.up)) },
+            compatibility: outputFormat.detail
+        )
+    }
+
+    private static func standardBitrates(for preset: VideoExportPreset) -> (video: Int, audio: Int) {
+        switch preset {
+        case .passthrough, .highQuality: return (12_000_000, 192_000)
+        case .p1080: return (8_000_000, 192_000)
+        case .p720: return (5_000_000, 160_000)
+        case .smallerFile: return (2_000_000, 128_000)
+        }
+    }
+
+    private static func webMBitrates(for preset: VideoExportPreset) -> (video: Int, audio: Int) {
+        switch preset {
+        case .passthrough, .highQuality: return (8_000_000, 160_000)
+        case .p1080: return (6_000_000, 160_000)
+        case .p720: return (4_000_000, 128_000)
+        case .smallerFile: return (1_500_000, 96_000)
+        }
     }
 
     private static func exportVideoWithoutMetadata(
@@ -820,11 +1046,61 @@ enum VideoExporter {
         return MediaExportResult(outputURL: outputURL)
     }
 
+    private static func exportPlatformVideo(
+        videoURL: URL,
+        destinationURL: URL,
+        platformPreset: PlatformExportPreset,
+        timeRange: VideoTimeRange,
+        sourceDuration: Double,
+        removesMetadata: Bool,
+        ffmpegURL: URL?,
+        collisionStrategy: OutputCollisionStrategy
+    ) async throws -> MediaExportResult {
+        guard let outputSize = platformPreset.outputSize else {
+            throw VideoToolboxError.exportFailed("请选择有效的平台导出预设。")
+        }
+        let suffix = timeRange.start > 0.01 || abs(timeRange.end - sourceDuration) > 0.01 ? "_platform_trimmed" : "_platform"
+        let outputURL = try OutputFileLocator.availableFileURL(
+            baseName: videoURL.deletingPathExtension().lastPathComponent + suffix,
+            pathExtension: "mp4",
+            in: destinationURL,
+            collisionStrategy: collisionStrategy
+        )
+        let width = Int(outputSize.width)
+        let height = Int(outputSize.height)
+        let filter = "scale=\(width):\(height):force_original_aspect_ratio=decrease:force_divisible_by=2,pad=\(width):\(height):(ow-iw)/2:(oh-ih)/2:black,fps=\(platformPreset.framesPerSecond)"
+        var arguments = [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+            "-i", videoURL.path,
+            "-ss", ffmpegTime(timeRange.start),
+            "-t", ffmpegTime(timeRange.end - timeRange.start),
+            "-map", "0:v:0", "-map", "0:a?",
+            "-vf", filter,
+            "-r", String(platformPreset.framesPerSecond),
+            "-c:v", "h264_videotoolbox", "-b:v", String(platformPreset.videoBitrate),
+            "-c:a", "aac", "-b:a", String(platformPreset.audioBitrate)
+        ]
+        if removesMetadata {
+            arguments.append(contentsOf: ["-map_metadata", "-1", "-map_chapters", "-1"])
+        }
+        arguments.append(contentsOf: ["-movflags", "+faststart", outputURL.path])
+        try runBundledFFmpeg(
+            arguments: arguments,
+            ffmpegURL: ffmpegURL,
+            failureDescription: "内置 FFmpeg 未能按 \(platformPreset.rawValue) 导出视频。"
+        )
+        guard FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw VideoToolboxError.ffmpegProcessingFailed("内置 FFmpeg 未生成平台预设视频。")
+        }
+        return MediaExportResult(outputURL: outputURL)
+    }
+
     static func exportVideo(
         videoURL: URL,
         destinationURL: URL,
         preset: VideoExportPreset,
         timeRange: VideoTimeRange,
+        platformPreset: PlatformExportPreset = .none,
         removesMetadata: Bool = false,
         ffmpegURL: URL? = nil,
         collisionStrategy: OutputCollisionStrategy = .automaticNumbering
@@ -836,6 +1112,18 @@ enum VideoExporter {
         }
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard !tracks.isEmpty else { throw VideoToolboxError.missingVideoTrack }
+        if platformPreset != .none {
+            return try await exportPlatformVideo(
+                videoURL: videoURL,
+                destinationURL: destinationURL,
+                platformPreset: platformPreset,
+                timeRange: timeRange,
+                sourceDuration: duration,
+                removesMetadata: removesMetadata,
+                ffmpegURL: ffmpegURL,
+                collisionStrategy: collisionStrategy
+            )
+        }
         if removesMetadata {
             return try await exportVideoWithoutMetadata(
                 videoURL: videoURL,
@@ -2921,6 +3209,8 @@ enum VideoExporter {
 }
 
 enum OutputFileLocator {
+    @TaskLocal static var namingContext: OutputNamingContext?
+
     static func availableFileURL(
         baseName: String,
         pathExtension: String,
@@ -2928,15 +3218,79 @@ enum OutputFileLocator {
         collisionStrategy: OutputCollisionStrategy = .automaticNumbering
     ) throws -> URL {
         let fileManager = FileManager.default
+        let decoratedBaseName = outputBaseName(from: baseName)
         var index = 1
-        var candidate = destinationURL.appendingPathComponent("\(baseName).\(pathExtension)")
+        var candidate = destinationURL.appendingPathComponent("\(decoratedBaseName).\(pathExtension)")
         if collisionStrategy == .skipExisting, fileManager.fileExists(atPath: candidate.path) {
             throw VideoToolboxError.outputAlreadyExists(candidate)
         }
         while fileManager.fileExists(atPath: candidate.path) {
             index += 1
-            candidate = destinationURL.appendingPathComponent("\(baseName) \(index).\(pathExtension)")
+            candidate = destinationURL.appendingPathComponent("\(decoratedBaseName) \(index).\(pathExtension)")
         }
         return candidate
+    }
+
+    static func outputBaseName(from baseName: String) -> String {
+        guard let context = namingContext else { return baseName }
+        let configuration = context.configuration
+        var parts: [String] = []
+        if let prefix = sanitizedNamePart(configuration.prefix) {
+            parts.append(prefix)
+        }
+        if configuration.includesOriginalFileName {
+            parts.append(baseName)
+        }
+        if configuration.includesDate {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .current
+            formatter.dateFormat = "yyyyMMdd"
+            parts.append(formatter.string(from: context.date))
+        }
+        if configuration.includesSequence {
+            let digits = min(max(configuration.sequenceDigits, 1), 6)
+            parts.append(String(format: "%0\(digits)d", context.sequence(for: baseName)))
+        }
+        if let suffix = sanitizedNamePart(configuration.suffix) {
+            parts.append(suffix)
+        }
+        return parts.isEmpty ? "export" : parts.joined(separator: "_")
+    }
+
+    private static func sanitizedNamePart(_ value: String) -> String? {
+        let invalid = CharacterSet(charactersIn: "/\\:\u{0}")
+        let sanitized = value
+            .components(separatedBy: invalid)
+            .joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return sanitized.isEmpty ? nil : sanitized
+    }
+}
+
+enum OutputFileStatistics {
+    static func totalByteCount(for urls: [URL]) -> Int64 {
+        urls.reduce(0) { partialResult, url in
+            partialResult + byteCount(at: url)
+        }
+    }
+
+    private static func byteCount(at url: URL) -> Int64 {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
+        if values.isDirectory == true {
+            let options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles, .skipsPackageDescendants]
+            guard let enumerator = FileManager.default.enumerator(
+                at: url,
+                includingPropertiesForKeys: Array(keys),
+                options: options
+            ) else { return 0 }
+            return enumerator.compactMap { $0 as? URL }.reduce(0) { total, childURL in
+                guard let childValues = try? childURL.resourceValues(forKeys: keys),
+                      childValues.isDirectory != true else { return total }
+                return total + Int64(childValues.fileSize ?? 0)
+            }
+        }
+        return Int64(values.fileSize ?? 0)
     }
 }

@@ -74,6 +74,18 @@ Run the end-to-end smoke test with:
    - Optionally remove embedded creation time, location, device, chapter, and other container metadata when exporting a trimmed video.
    - Metadata-safe export is re-encoded as MP4 with the bundled FFmpeg so source metadata is not copied through.
 
+9. **Metadata inspection and delivery preview**
+   - View duration, dimensions, file type/size, video bitrate, creation time, device, location, title, and audio-track availability for the selected video.
+   - Before export, review the container, video/audio codecs, target bitrate, estimated file size, and compatibility guidance. Missing values are reported instead of guessed.
+
+10. **Platform export presets**
+   - Export with Douyin, Xiaohongshu, Bilibili, YouTube, Instagram Reels, or WeChat Channels presets.
+   - Presets produce MP4 (H.264 + AAC), scale proportionally, and pad to their target canvas. Platform requirements can change, so confirm the platform's latest requirements before publishing.
+
+11. **Transparency guidance**
+   - This version does not preserve an alpha channel in MP4, MOV, WebM, or other app exports.
+   - Keep the original transparent asset, or use a professional ProRes 4444 MOV workflow when alpha-video delivery is required.
+
 9. **SRT subtitle burn-in**
    - Burn standard `.srt` subtitles into the picture.
    - Control font size, position, and opacity.
@@ -119,6 +131,8 @@ Run the end-to-end smoke test with:
 - Drag items to reorder the queue; merge uses this exact order.
 - A failed item does not stop the rest of the queue. Cancelling stops the remaining queue after the current file finishes.
 - Click **Show Results in Finder** to reveal successful outputs.
+- Each completed batch also reports successful/failed counts and total output size, with controls to reveal result files or open the output folder.
+- Configure a prefix, suffix, original filename, date, stable sequence number, starting number, and zero padding in **Settings > Output > Batch naming**. The rule applies to every batch tool and preserves tool-specific suffixes such as `_converted`.
 - Built-in templates include Social 1080P, Fast Messaging, High-resolution PNG Frames, Portrait Blur Background, and Slow Motion Fade.
 - Save custom templates for the current tool and its parameters. Template paths for subtitles, image watermarks, BGM, intro, and outro are cleared safely if their source file no longer exists.
 - The latest 100 task records persist locally. Each record stores the tool, source/output files, core settings, time, and success/failure/cancelled status. Missing files are shown clearly, and **Re-export** restores the saved settings while temporarily using automatic numbering to preserve previous output files.
@@ -128,7 +142,7 @@ Run the end-to-end smoke test with:
 The Settings button in the upper-right corner opens a separate settings window. Settings persist on the current Mac.
 
 - **General**: last-used folder, ask-every-time, or fixed output folder; Finder reveal and system-notification preferences.
-- **Output**: default frame format, resolution mode, conversion format, export quality, and naming-collision behavior.
+- **Output**: default frame format, resolution mode, conversion format, export quality, naming-collision behavior, and batch naming rules.
 - **Processing**: prevent the Mac from sleeping while work is running.
 - **Advanced and About**: app version, bundled FFmpeg/LAME information, local-processing details, and license files.
 
@@ -140,4 +154,4 @@ Bundled FFmpeg and LAME components remain under their respective LGPL licenses; 
 
 ## Verification
 
-`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, trim/split/merge, transition mixed frames and duration, intro/outro stitching with silent clips and transitions, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, MP4 and bundled-container conversion (including WebM), text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, original-audio removal, replacement audio, delayed multi-track mixing, GIF export, and multi-format frame extraction.
+`./run_smoke_test.sh` creates isolated test media in `build/smoke-test` and verifies settings/template/history persistence, metadata inspection, metadata-safe export, Douyin 1080 × 1920 / 30 fps and Bilibili 1920 × 1080 / 60 fps H.264 platform presets, stable batch naming/collision behavior, recursive output-size statistics, trim/split/merge, transition mixed frames and duration, intro/outro stitching with silent clips and transitions, transform, canvas backgrounds, compression estimation, subtitle burn-in, edited-cover text/logo rendering, cover/contact sheet generation, MP4 and bundled-container conversion (including WebM), text/image watermark output, multi-region and timed privacy masking at different input resolutions, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, original-audio removal, replacement audio, delayed multi-track mixing, GIF export, and multi-format frame extraction.

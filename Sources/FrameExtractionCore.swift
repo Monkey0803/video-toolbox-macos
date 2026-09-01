@@ -203,13 +203,14 @@ enum FrameExtractor {
         collisionStrategy: OutputCollisionStrategy
     ) throws -> URL {
         let fileManager = FileManager.default
-        var candidate = destinationURL.appendingPathComponent(baseName, isDirectory: true)
+        let decoratedBaseName = OutputFileLocator.outputBaseName(from: baseName)
+        var candidate = destinationURL.appendingPathComponent(decoratedBaseName, isDirectory: true)
         if collisionStrategy == .skipExisting, fileManager.fileExists(atPath: candidate.path) {
             throw FrameExtractionError.outputAlreadyExists(candidate)
         }
         var index = 2
         while fileManager.fileExists(atPath: candidate.path) {
-            candidate = destinationURL.appendingPathComponent("\(baseName) \(index)", isDirectory: true)
+            candidate = destinationURL.appendingPathComponent("\(decoratedBaseName) \(index)", isDirectory: true)
             index += 1
         }
         return candidate

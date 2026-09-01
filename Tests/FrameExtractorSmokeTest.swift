@@ -71,6 +71,9 @@ enum SmokeTestError: LocalizedError {
     case coverEditorDidNotRender
     case audioEnhancementValidationFailed
     case transitionValidationFailed
+    case platformPresetValidationFailed
+    case outputNamingValidationFailed
+    case outputStatisticsValidationFailed
 
     var errorDescription: String? {
         switch self {
@@ -204,6 +207,12 @@ enum SmokeTestError: LocalizedError {
             return "移除原声、替换音频或多轨混音的导出结果不符合预期。"
         case .transitionValidationFailed:
             return "视频转场的时长、画面混合或音频输出不符合预期。"
+        case .platformPresetValidationFailed:
+            return "平台导出预设的容器、编码、尺寸、帧率或码率不符合预期。"
+        case .outputNamingValidationFailed:
+            return "批量命名规则、稳定序号或同名文件处理不符合预期。"
+        case .outputStatisticsValidationFailed:
+            return "导出文件和目录的递归大小统计不符合预期。"
         }
     }
 }
@@ -237,6 +246,13 @@ struct FrameExtractorSmokeTest {
                 settings.defaultConversionFormat = .mkv
                 settings.defaultVideoExportPreset = .p720
                 settings.outputCollisionStrategy = .skipExisting
+                settings.outputNamePrefix = "campaign"
+                settings.outputNameSuffix = "final"
+                settings.outputNameIncludesOriginal = false
+                settings.outputNameIncludesDate = true
+                settings.outputNameIncludesSequence = true
+                settings.outputNameSequenceStart = 7
+                settings.outputNameSequenceDigits = 4
                 settings.preventSleepDuringProcessing = false
                 settings.saveProcessingTemplate(
                     name: "测试模板",
@@ -261,6 +277,13 @@ struct FrameExtractorSmokeTest {
                     restored.defaultConversionFormat == .mkv &&
                     restored.defaultVideoExportPreset == .p720 &&
                     restored.outputCollisionStrategy == .skipExisting &&
+                    restored.outputNamePrefix == "campaign" &&
+                    restored.outputNameSuffix == "final" &&
+                    !restored.outputNameIncludesOriginal &&
+                    restored.outputNameIncludesDate &&
+                    restored.outputNameIncludesSequence &&
+                    restored.outputNameSequenceStart == 7 &&
+                    restored.outputNameSequenceDigits == 4 &&
                     !restored.preventSleepDuringProcessing &&
                     restored.processingTemplates.count == 1 &&
                     restored.processingTemplates.first?.name == "测试模板" &&
@@ -295,6 +318,23 @@ struct FrameExtractorSmokeTest {
             let bundledFFprobeURL = bundledFFmpegURL
                 .deletingLastPathComponent()
                 .appendingPathComponent("ffprobe")
+            let platformExpectations: [(PlatformExportPreset, Int, Int, Int, Int)] = [
+                (.douyin, 1080, 1920, 30, 8_000_000),
+                (.xiaohongshu, 1080, 1440, 30, 8_000_000),
+                (.bilibili, 1920, 1080, 60, 12_000_000),
+                (.youtube, 1920, 1080, 30, 12_000_000),
+                (.instagram, 1080, 1920, 30, 8_000_000),
+                (.wechat, 1280, 720, 30, 4_000_000)
+            ]
+            guard platformExpectations.allSatisfy({ preset, width, height, framesPerSecond, bitrate in
+                preset.outputSize == CGSize(width: width, height: height) &&
+                    preset.framesPerSecond == framesPerSecond &&
+                    preset.videoBitrate == bitrate &&
+                    preset.audioBitrate == 192_000 &&
+                    preset.detail.contains("H.264")
+            }) else {
+                throw SmokeTestError.platformPresetValidationFailed
+            }
 
             let trimmedVideo = try await VideoExporter.exportVideo(
                 videoURL: videoURL,
@@ -334,6 +374,42 @@ struct FrameExtractorSmokeTest {
             guard !sanitizedTagText.contains("Private title"),
                   !sanitizedTagText.contains("Private comment") else {
                 throw SmokeTestError.metadataSanitizationFailed
+            }
+
+            let douyinVideo = try await VideoExporter.exportVideo(
+                videoURL: metadataSourceURL,
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                timeRange: VideoTimeRange(start: 0, end: 2),
+                platformPreset: .douyin,
+                removesMetadata: true,
+                ffmpegURL: bundledFFmpegURL
+            )
+            let douyinMetadata = try await VideoInspector.metadata(for: douyinVideo.outputURL)
+            let douyinDetails = try streamDetailsText(in: douyinVideo.outputURL, ffprobeURL: bundledFFprobeURL)
+            let douyinTags = try metadataTagText(in: douyinVideo.outputURL, ffprobeURL: bundledFFprobeURL)
+            guard douyinVideo.outputURL.pathExtension.lowercased() == "mp4",
+                  douyinMetadata.pixelSize == CGSize(width: 1080, height: 1920),
+                  douyinDetails.contains("codec_name=h264"),
+                  douyinDetails.contains("r_frame_rate=30/1"),
+                  !douyinTags.contains("Private") else {
+                throw SmokeTestError.platformPresetValidationFailed
+            }
+
+            let bilibiliVideo = try await VideoExporter.exportVideo(
+                videoURL: videoURL,
+                destinationURL: rootURL,
+                preset: .smallerFile,
+                timeRange: VideoTimeRange(start: 0, end: 2),
+                platformPreset: .bilibili,
+                ffmpegURL: bundledFFmpegURL
+            )
+            let bilibiliMetadata = try await VideoInspector.metadata(for: bilibiliVideo.outputURL)
+            let bilibiliDetails = try streamDetailsText(in: bilibiliVideo.outputURL, ffprobeURL: bundledFFprobeURL)
+            guard bilibiliMetadata.pixelSize == CGSize(width: 1920, height: 1080),
+                  bilibiliDetails.contains("codec_name=h264"),
+                  bilibiliDetails.contains("r_frame_rate=60/1") else {
+                throw SmokeTestError.platformPresetValidationFailed
             }
 
             let convertedVideo = try await VideoExporter.convertVideo(
@@ -1216,6 +1292,85 @@ struct FrameExtractorSmokeTest {
                 throw SmokeTestError.unexpectedCollisionDirectory(secondResult.outputDirectory.lastPathComponent)
             }
 
+            let namingDate = Calendar.current.date(from: DateComponents(year: 2026, month: 9, day: 1, hour: 12))!
+            let namingContext = OutputNamingContext(
+                configuration: OutputNamingConfiguration(
+                    prefix: "campaign",
+                    suffix: "final",
+                    includesOriginalFileName: true,
+                    includesDate: true,
+                    includesSequence: true,
+                    sequenceStart: 7,
+                    sequenceDigits: 4
+                ),
+                sourceBaseNames: ["fixture", "secondary"],
+                date: namingDate
+            )
+            let namedURLs = try OutputFileLocator.$namingContext.withValue(namingContext) {
+                let first = try OutputFileLocator.availableFileURL(
+                    baseName: "fixture_converted",
+                    pathExtension: "mp4",
+                    in: rootURL
+                )
+                try Data([0x01]).write(to: first)
+                let collision = try OutputFileLocator.availableFileURL(
+                    baseName: "fixture_converted",
+                    pathExtension: "mp4",
+                    in: rootURL
+                )
+                let second = try OutputFileLocator.availableFileURL(
+                    baseName: "secondary_export",
+                    pathExtension: "mp4",
+                    in: rootURL
+                )
+                return (first, collision, second)
+            }
+            guard namedURLs.0.lastPathComponent == "campaign_fixture_converted_20260901_0007_final.mp4",
+                  namedURLs.1.lastPathComponent == "campaign_fixture_converted_20260901_0007_final 2.mp4",
+                  namedURLs.2.lastPathComponent == "campaign_secondary_export_20260901_0008_final.mp4" else {
+                throw SmokeTestError.outputNamingValidationFailed
+            }
+            let namedDirectory = try await OutputFileLocator.$namingContext.withValue(namingContext) {
+                try await FrameExtractor.extract(
+                    videoURL: videoURL,
+                    destinationURL: rootURL,
+                    interval: 1,
+                    outputResolution: .original
+                ) { _, _ in }
+            }
+            guard namedDirectory.outputDirectory.lastPathComponent == "campaign_fixture_20260901_0007_final" else {
+                throw SmokeTestError.outputNamingValidationFailed
+            }
+            let skippedNamedOutput: Bool
+            do {
+                _ = try OutputFileLocator.$namingContext.withValue(namingContext) {
+                    try OutputFileLocator.availableFileURL(
+                        baseName: "fixture_converted",
+                        pathExtension: "mp4",
+                        in: rootURL,
+                        collisionStrategy: .skipExisting
+                    )
+                }
+                skippedNamedOutput = false
+            } catch VideoToolboxError.outputAlreadyExists {
+                skippedNamedOutput = true
+            }
+            guard skippedNamedOutput else {
+                throw SmokeTestError.outputNamingValidationFailed
+            }
+
+            let sizeDirectory = rootURL.appendingPathComponent("output-size-check", isDirectory: true)
+            try fileManager.createDirectory(at: sizeDirectory, withIntermediateDirectories: true)
+            let nestedDirectory = sizeDirectory.appendingPathComponent("nested", isDirectory: true)
+            try fileManager.createDirectory(at: nestedDirectory, withIntermediateDirectories: true)
+            try Data(repeating: 0, count: 5).write(to: sizeDirectory.appendingPathComponent("a.bin"))
+            try Data(repeating: 0, count: 7).write(to: nestedDirectory.appendingPathComponent("b.bin"))
+            let standaloneFile = rootURL.appendingPathComponent("output-size-file.bin")
+            try Data(repeating: 0, count: 3).write(to: standaloneFile)
+            guard OutputFileStatistics.totalByteCount(for: [sizeDirectory, standaloneFile]) == 15 else {
+                throw SmokeTestError.outputStatisticsValidationFailed
+            }
+
             let images = try fileManager.contentsOfDirectory(
                 at: result.outputDirectory,
                 includingPropertiesForKeys: nil
@@ -1298,7 +1453,7 @@ struct FrameExtractorSmokeTest {
                 }
             }
 
-            print("Smoke test passed: settings/template persistence, collision skipping, metadata-safe export, MP4/WebM and bundled-container conversion, trim/split/merge with transitions, intro/outro with silent clips and transitions, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, audio removal/replacement/multi-track mixing, GIF, and multi-format frame extraction")
+            print("Smoke test passed: settings/template persistence, metadata inspection and sanitization, Douyin/Bilibili platform presets, stable batch naming and recursive output-size statistics, MP4/WebM and bundled-container conversion, trim/split/merge with transitions, intro/outro with silent clips and transitions, crop/rotate/resize, canvas backgrounds, compression estimate, SRT subtitle burning, cover/contact sheet, text/image watermark output, multi-region/timed/scaled privacy masks, M4A/MP3/WAV/AIFF/CAF extraction, speed/reverse/freeze, audio removal/replacement/multi-track mixing, GIF, and multi-format frame extraction")
         } catch {
             fputs("Smoke test failed: \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -1501,6 +1656,27 @@ struct FrameExtractorSmokeTest {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw SmokeTestError.webMCodecValidationFailed
+        }
+        return String(data: standardOutput.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    }
+
+    private static func streamDetailsText(in mediaURL: URL, ffprobeURL: URL) throws -> String {
+        let process = Process()
+        let standardOutput = Pipe()
+        process.executableURL = ffprobeURL
+        process.arguments = [
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,r_frame_rate,bit_rate",
+            "-of", "default=noprint_wrappers=1",
+            mediaURL.path
+        ]
+        process.standardOutput = standardOutput
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw SmokeTestError.platformPresetValidationFailed
         }
         return String(data: standardOutput.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
     }
